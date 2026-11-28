@@ -1,3 +1,5 @@
+import threading
+import time
 from typing import Any, Dict, List
 from urllib.parse import urlencode
 
@@ -468,6 +470,28 @@ def test_delete_by_id_async(httpx_mock: HTTPXMock):
     assert transcript.error is None
     assert transcript.text == mock_transcript_response["text"]
     assert transcript.audio_url == mock_transcript_response["audio_url"]
+
+
+def test_delete_by_id_async_does_not_block(monkeypatch):
+    from assemblyai.prerecorded.v2.transcript import _TranscriptImpl
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_delete(transcript_id):
+        started.set()
+        release.wait(1.0)
+        return "deleted"
+
+    monkeypatch.setattr(_TranscriptImpl, "delete_by_id", slow_delete)
+
+    start = time.monotonic()
+    future = aai.Transcript.delete_by_id_async("id")
+    elapsed = time.monotonic() - start
+    release.set()
+
+    assert future.result(timeout=5) == "deleted"
+    assert elapsed < 0.5
 
 
 def test_language_codes_field():
