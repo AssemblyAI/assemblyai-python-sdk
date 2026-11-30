@@ -365,7 +365,7 @@ class Transcriber(_BaseTranscriber):
             TypeError: if `config` is not a `TranscriptionConfig`.
             TranscriptError: if `poll_timeout` elapses before the transcript
                 reaches a terminal status. The transcript keeps processing
-                server-side; fetch it later with `Transcript.get_by_id`.
+                server-side; fetch it later with `get_by_id`.
         """
 
         return self._impl.transcribe(
@@ -401,8 +401,7 @@ class Transcriber(_BaseTranscriber):
             TypeError: if `config` is not a `TranscriptionConfig`. The future
                 itself raises `TranscriptError` if `poll_timeout` elapses before
                 the transcript reaches a terminal status. The transcript keeps
-                processing server-side; fetch it later with
-                `Transcript.get_by_id`.
+                processing server-side; fetch it later with `get_by_id`.
         """
         check_config(type(self).__name__, config)
 
@@ -466,6 +465,55 @@ class Transcriber(_BaseTranscriber):
             poll=True,
             return_failures=return_failures,
         )
+
+    def get_by_id(self, transcript_id: str) -> Transcript:
+        """
+        Fetch an existing transcript, waiting until it is completed.
+
+        Args:
+            transcript_id: the id of the transcript to fetch
+
+        Returns: The transcript identified by the given id.
+        """
+        return Transcript.get_by_id(transcript_id, client=self._client)
+
+    def get_by_id_async(
+        self, transcript_id: str
+    ) -> concurrent.futures.Future[Transcript]:
+        """
+        Fetch an existing transcript asynchronously.
+
+        Args:
+            transcript_id: the id of the transcript to fetch
+
+        Returns: A future resolving to the transcript identified by the given id.
+        """
+        return self._executor.submit(self.get_by_id, transcript_id)
+
+    def delete_by_id(self, transcript_id: str) -> Transcript:
+        """
+        Delete an existing transcript.
+
+        Args:
+            transcript_id: the id of the transcript to delete
+
+        Returns: The deleted transcript, with relevant fields/attributes cleared.
+        """
+        return Transcript.delete_by_id(transcript_id, client=self._client)
+
+    def delete_by_id_async(
+        self, transcript_id: str
+    ) -> concurrent.futures.Future[Transcript]:
+        """
+        Delete an existing transcript asynchronously.
+
+        Args:
+            transcript_id: the id of the transcript to delete
+
+        Returns: A future resolving to the deleted transcript, with relevant
+            fields/attributes cleared.
+        """
+        return self._executor.submit(self.delete_by_id, transcript_id)
 
     def list_transcripts(
         self,

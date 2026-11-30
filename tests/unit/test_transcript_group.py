@@ -1,6 +1,7 @@
 import uuid
 
 import httpx
+import pytest
 from pytest_httpx import HTTPXMock
 
 import assemblyai as aai
@@ -125,3 +126,28 @@ def test_get_by_id_async(httpx_mock: HTTPXMock):
 
         assert transcript.error is None
     assert len(transcript_ids) == 0
+
+
+@pytest.mark.parametrize("method", ["get_by_ids", "get_by_ids_async"])
+def test_get_by_ids_sends_with_the_given_client(httpx_mock: HTTPXMock, method):
+    transcript_ids = ["123", "456"]
+    mock_transcript_response = factories.generate_dict_factory(
+        factories.TranscriptCompletedResponseFactory
+    )()
+    for transcript_id in transcript_ids:
+        httpx_mock.add_response(
+            url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{transcript_id}",
+            status_code=httpx.codes.OK,
+            method="GET",
+            json=mock_transcript_response,
+        )
+    client = aai.Client(api_key="tenant-key")
+
+    result = getattr(aai.TranscriptGroup, method)(transcript_ids, client=client)
+    transcript_group = result.result() if method.endswith("_async") else result
+
+    assert transcript_group.status == aai.TranscriptStatus.completed
+    assert [r.headers["authorization"] for r in httpx_mock.get_requests()] == [
+        "tenant-key",
+        "tenant-key",
+    ]

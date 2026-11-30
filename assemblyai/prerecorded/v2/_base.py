@@ -72,7 +72,8 @@ def _poll_timeout_message(
     return (
         f"transcript {transcript_id} did not finish within {poll_timeout} seconds; "
         f"its last status was {types.TranscriptStatus(status).value}. It keeps "
-        f'processing, so fetch it later by id, e.g. get_by_id("{transcript_id}").'
+        "processing, so fetch it later by id, e.g. "
+        f'transcriber.get_by_id("{transcript_id}").'
     )
 
 
