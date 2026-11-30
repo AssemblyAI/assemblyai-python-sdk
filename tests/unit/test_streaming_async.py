@@ -4,6 +4,7 @@ import logging
 from urllib.parse import urlencode
 
 import pytest
+from pytest_httpx import HTTPXMock
 from pytest_mock import MockFixture
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.frames import Close
@@ -850,6 +851,31 @@ async def test_create_temporary_token_forwards_zero_expires(mocker: MockFixture)
     await client.create_temporary_token(expires_in_seconds=0)
 
     assert captured["params"] == {"expires_in_seconds": 0}
+
+    await client._client.aclose()
+
+
+@pytest.mark.parametrize(
+    "api_host, expected_url",
+    [
+        ("api.example.com", "https://api.example.com/v3/token?expires_in_seconds=60"),
+        (
+            "wss://api.example.com",
+            "https://api.example.com/v3/token?expires_in_seconds=60",
+        ),
+        ("ws://127.0.0.1:8080", "http://127.0.0.1:8080/v3/token?expires_in_seconds=60"),
+    ],
+)
+async def test_create_temporary_token_derives_http_scheme_from_api_host(
+    httpx_mock: HTTPXMock, api_host: str, expected_url: str
+):
+    httpx_mock.add_response(json={"token": "tmp-tok"})
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host=api_host)
+    )
+
+    assert await client.create_temporary_token(expires_in_seconds=60) == "tmp-tok"
+    assert str(httpx_mock.get_request().url) == expected_url
 
     await client._client.aclose()
 
