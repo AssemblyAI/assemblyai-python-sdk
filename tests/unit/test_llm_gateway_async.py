@@ -219,6 +219,48 @@ async def test_chat_completions_stream_yields_chunks(httpx_mock: HTTPXMock):
     assert chunks[0].choices[0].delta.content == "Hello"
 
 
+_NOT_STREAMED_COMPLETION = {
+    "request_id": "req-not-streamed",
+    "choices": [
+        {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "Hello there."},
+        }
+    ],
+    "usage": {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12},
+}
+
+
+async def test_chat_completions_stream_raises_when_the_model_does_not_stream(
+    httpx_mock: HTTPXMock,
+):
+    # Given a model that answers stream=True with a single JSON completion, as
+    # the gateway does for models that don't support streaming
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        json=_NOT_STREAMED_COMPLETION,
+    )
+
+    # When consuming the stream
+    async with aai.AsyncLLMGateway() as gateway:
+        stream = await gateway.chat.completions.create(
+            model="gpt-oss-120b",
+            messages=[{"role": "user", "content": "Hi"}],
+            stream=True,
+        )
+        with pytest.raises(aai.LLMGatewayError) as exc:
+            [chunk async for chunk in stream]
+
+    # Then it raises instead of ending empty, and says what to do
+    assert "does not support streaming" in str(exc.value)
+    assert "gpt-oss-120b" in str(exc.value)
+    assert exc.value.status_code == 200
+    assert exc.value.request_id == "req-not-streamed"
+
+
 _UNDERSTANDING_RESPONSE = {
     "speech_understanding": {
         "request": {"speaker_identification": {"speaker_type": "name"}},
