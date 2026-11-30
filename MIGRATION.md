@@ -186,7 +186,7 @@ except TranscriptError as error:
     print(f"still running: {error}")
 ```
 
-Available on `Transcriber.transcribe`, `Transcriber.transcribe_async`, and `AsyncTranscriber.transcribe`; omitting it keeps the unbounded behaviour. Resume later with `Transcript.get_by_id(transcript_id)` (`assemblyai.prerecorded.v2`).
+Available on `Transcriber.transcribe`, `Transcriber.transcribe_async`, and `AsyncTranscriber.transcribe`; omitting it keeps the unbounded behaviour. Resume later with `transcriber.get_by_id(transcript_id)` (`await transcriber.get_by_id(transcript_id)` on `AsyncTranscriber`), which uses the transcriber's own key. `Transcript.get_by_id(transcript_id)` uses the global `aai.settings` key unless you pass `client=`.
 
 ### Check `transcript.status`
 
