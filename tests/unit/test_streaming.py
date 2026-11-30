@@ -7,6 +7,7 @@ from typing import Optional
 from urllib.parse import urlencode
 
 import pytest
+from pytest_httpx import HTTPXMock
 from pytest_mock import MockFixture
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.frames import Close
@@ -750,6 +751,27 @@ def test_api_host_defaults_to_wss_when_scheme_missing(mocker: MockFixture):
     client.connect(params)
 
     assert actual_url.startswith("wss://api.example.com/v3/ws?")
+
+
+@pytest.mark.parametrize(
+    "api_host, expected_url",
+    [
+        ("api.example.com", "https://api.example.com/v3/token?expires_in_seconds=60"),
+        (
+            "wss://api.example.com",
+            "https://api.example.com/v3/token?expires_in_seconds=60",
+        ),
+        ("ws://127.0.0.1:8080", "http://127.0.0.1:8080/v3/token?expires_in_seconds=60"),
+    ],
+)
+def test_create_temporary_token_derives_http_scheme_from_api_host(
+    httpx_mock: HTTPXMock, api_host: str, expected_url: str
+):
+    httpx_mock.add_response(json={"token": "tmp-tok"})
+    client = StreamingClient(StreamingClientOptions(api_key="test", api_host=api_host))
+
+    assert client.create_temporary_token(expires_in_seconds=60) == "tmp-tok"
+    assert str(httpx_mock.get_request().url) == expected_url
 
 
 def test_deprecated_min_turn_silence_is_normalized(mocker: MockFixture):
