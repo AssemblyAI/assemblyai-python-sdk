@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
@@ -11,6 +12,55 @@ ENDPOINT_CHAT_COMPLETIONS = "/v1/chat/completions"
 ENDPOINT_UNDERSTANDING = "/v1/understanding"
 ENDPOINT_UNDERSTANDING_VALIDATE = "/v1/understanding/validate"
 ENDPOINT_DECISIONS = "/v1/decisions"
+
+# SSE ends a line at CRLF, LF or CR and nowhere else. httpx's `iter_lines()`
+# follows `str.splitlines()`, which also splits at U+2028, U+2029, U+0085 and
+# other characters that JSON leaves unescaped inside strings.
+_SSE_LINE_END = re.compile("\r\n|\r|\n")
+
+
+class _SSELineSplitter:
+    """
+    Splits an event stream, fed as pieces of decoded text, into lines.
+
+    Each piece is scanned once: an unterminated line is kept as a list of
+    pieces rather than rescanned on every read, so a long line split across
+    many reads costs linear time. A CR at the end of a piece ends the line at
+    once, and an LF at the start of the next piece is then dropped as the
+    second half of a CRLF split across reads.
+    """
+
+    def __init__(self) -> None:
+        self._pending: List[str] = []
+        self._skip_lf = False
+
+    def feed(self, text: str) -> List[str]:
+        """Returns the lines that `text` completes."""
+
+        if self._skip_lf and text:
+            self._skip_lf = False
+            if text[0] == "\n":
+                text = text[1:]
+        if not text:
+            return []
+
+        parts = _SSE_LINE_END.split(text)
+        if len(parts) == 1:
+            self._pending.append(text)
+            return []
+
+        self._skip_lf = text[-1] == "\r"
+        lines = ["".join(self._pending) + parts[0]]
+        lines.extend(parts[1:-1])
+        self._pending = [parts[-1]] if parts[-1] else []
+        return lines
+
+    def close(self) -> Optional[str]:
+        """Returns the unterminated last line, if the stream left one."""
+
+        rest = "".join(self._pending)
+        self._pending = []
+        return rest or None
 
 
 def _error_from_response(response: httpx.Response) -> types.LLMGatewayError:
@@ -68,10 +118,15 @@ def _cut_error(error: Exception) -> types.LLMGatewayError:
 def _iter_stream_lines(response: httpx.Response) -> Iterator[str]:
     """Yields the body's lines, raising `LLMGatewayError` if it is cut."""
 
+    splitter = _SSELineSplitter()
     try:
-        yield from response.iter_lines()
+        for text in response.iter_text():
+            yield from splitter.feed(text)
     except httpx.TransportError as error:
         raise _cut_error(error) from error
+    rest = splitter.close()
+    if rest is not None:
+        yield rest
 
 
 def list_models(

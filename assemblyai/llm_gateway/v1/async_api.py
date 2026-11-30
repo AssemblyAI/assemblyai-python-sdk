@@ -18,6 +18,7 @@ from .api import (
     ENDPOINT_UNDERSTANDING_VALIDATE,
     _cut_error,
     _error_from_response,
+    _SSELineSplitter,
 )
 
 __all__ = [
@@ -32,11 +33,16 @@ __all__ = [
 async def _aiter_stream_lines(response: httpx.Response) -> AsyncIterator[str]:
     """Yields the body's lines, raising `LLMGatewayError` if it is cut."""
 
+    splitter = _SSELineSplitter()
     try:
-        async for line in response.aiter_lines():
-            yield line
+        async for text in response.aiter_text():
+            for line in splitter.feed(text):
+                yield line
     except httpx.TransportError as error:
         raise _cut_error(error) from error
+    rest = splitter.close()
+    if rest is not None:
+        yield rest
 
 
 async def list_models(

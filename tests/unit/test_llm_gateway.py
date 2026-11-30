@@ -1,4 +1,5 @@
 import json
+from typing import List
 
 import httpx
 import pytest
@@ -6,6 +7,7 @@ from pytest_httpx import HTTPXMock, IteratorStream
 
 import assemblyai as aai
 from assemblyai.llm_gateway.v1 import models
+from assemblyai.llm_gateway.v1.api import _SSELineSplitter
 
 aai.settings.api_key = "test"
 
@@ -1043,3 +1045,89 @@ def test_decisions_create_raises_with_errors_list(httpx_mock: HTTPXMock):
     assert exc_info.value.status_code == 400
     assert exc_info.value.request_id == "req-decision-2"
     assert exc_info.value.errors == ["questions[0].name: is required"]
+
+
+def _sse_chunk(content: str, line_end: str = "\n") -> bytes:
+    """One OpenAI-shaped `data:` event, with non-ASCII characters left raw."""
+    chunk = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "claude-sonnet-5",
+        "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+    }
+    data = json.dumps(chunk, ensure_ascii=False)
+    return f"data: {data}{line_end}{line_end}".encode()
+
+
+def _stream_contents(httpx_mock: HTTPXMock, pieces: List[bytes]) -> List[str]:
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        stream=IteratorStream(pieces),
+        headers={"content-type": "text/event-stream"},
+    )
+    stream = aai.LLMGateway().chat.completions.create(
+        model="claude-sonnet-5",
+        messages=[{"role": "user", "content": "Hi"}],
+        stream=True,
+    )
+    return [chunk.choices[0].delta.content for chunk in stream]
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85"])
+def test_chat_completions_stream_keeps_unicode_line_separators(
+    httpx_mock: HTTPXMock, separator: str
+):
+    # Given a delta carrying a character that str.splitlines() breaks at but
+    # SSE does not, sent unescaped as JSON allows
+    content = f"Line one{separator}line two"
+
+    # When consuming the stream
+    contents = _stream_contents(
+        httpx_mock, [_sse_chunk(content), _sse_chunk(" end."), b"data: [DONE]\n\n"]
+    )
+
+    # Then the data line is not cut in two and the character survives
+    assert contents == [content, " end."]
+
+
+@pytest.mark.parametrize("line_end", ["\r\n", "\n", "\r"])
+def test_chat_completions_stream_joins_lines_split_across_reads(
+    httpx_mock: HTTPXMock, line_end: str
+):
+    # Given an event stream delivered one byte per read, so every line, every
+    # multi-byte character and every CRLF is split across reads
+    body = (
+        _sse_chunk("Hello", line_end)
+        + _sse_chunk(" w\u00f6rld", line_end)
+        + f"data: [DONE]{line_end}{line_end}".encode()
+    )
+
+    # When consuming the stream
+    contents = _stream_contents(httpx_mock, [body[i : i + 1] for i in range(len(body))])
+
+    # Then each event is parsed once, whole
+    assert contents == ["Hello", " w\u00f6rld"]
+
+
+@pytest.mark.parametrize(
+    "pieces, lines, rest",
+    [
+        # A CR ending one read and the LF starting the next are one CRLF,
+        # even with an empty read between them
+        (["a\r", "", "\nb\r\n", "c"], ["a", "b"], "c"),
+        # A lone CR ends a line; the next read does not start with an LF
+        (["a\rb", "\rc\n"], ["a", "b", "c"], None),
+        # A blank line (CRLF CRLF) survives as an empty line
+        (["data: x\r\n\r", "\n"], ["data: x", ""], None),
+        # A long line fed in many pieces is joined once
+        (["x"] * 1000 + ["\n"], ["x" * 1000], None),
+    ],
+)
+def test_sse_line_splitter(pieces, lines, rest):
+    splitter = _SSELineSplitter()
+    got = [line for piece in pieces for line in splitter.feed(piece)]
+    assert got == lines
+    assert splitter.close() == rest
