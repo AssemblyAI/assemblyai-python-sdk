@@ -105,14 +105,14 @@ class _TranscriptImpl:
         *,
         chars_per_caption: Optional[int],
     ) -> str:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot export subtitles. The internal Transcript object is None."
+                "Cannot export subtitles. The internal transcript ID is None."
             )
 
         return api.export_subtitles_srt(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
             chars_per_caption=chars_per_caption,
         )
 
@@ -121,14 +121,14 @@ class _TranscriptImpl:
         *,
         chars_per_caption: Optional[int],
     ) -> str:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot export subtitles. The internal Transcript object is None."
+                "Cannot export subtitles. The internal transcript ID is None."
             )
 
         return api.export_subtitles_vtt(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
             chars_per_caption=chars_per_caption,
         )
 
@@ -137,41 +137,41 @@ class _TranscriptImpl:
         *,
         words: List[str],
     ) -> List[types.WordSearchMatch]:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot perform word search. The internal Transcript object is None."
+                "Cannot perform word search. The internal transcript ID is None."
             )
 
         response = api.word_search(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
             words=words,
         )
 
         return response.matches
 
     def get_sentences(self) -> List[types.Sentence]:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot get sentences. The internal Transcript object is None."
+                "Cannot get sentences. The internal transcript ID is None."
             )
 
         response = api.get_sentences(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
         )
 
         return response.sentences
 
     def get_paragraphs(self) -> List[types.Paragraph]:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot get paragraphs. The internal Transcript object is None."
+                "Cannot get paragraphs. The internal transcript ID is None."
             )
 
         response = api.get_paragraphs(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
         )
 
         return response.paragraphs

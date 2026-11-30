@@ -325,6 +325,50 @@ def test_get_sentences_and_paragraphs_fails(httpx_mock: HTTPXMock):
     assert len(httpx_mock.get_requests()) == 2
 
 
+def test_transcript_built_from_an_id_needs_no_fetch(httpx_mock: HTTPXMock):
+    """
+    Tests that a `Transcript` built from only its id can export subtitles,
+    search words, and get sentences and paragraphs, like `AsyncTranscript`.
+    """
+
+    transcript = aai.Transcript("t1")
+    base_url = f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/t1"
+
+    httpx_mock.add_response(url=f"{base_url}/srt", method="GET", text="srt")
+    httpx_mock.add_response(url=f"{base_url}/vtt", method="GET", text="vtt")
+    httpx_mock.add_response(
+        url=f"{base_url}/word-search?words=hello",
+        method="GET",
+        json=factories.generate_dict_factory(
+            factories.WordSearchMatchResponseFactory
+        )(),
+    )
+    httpx_mock.add_response(
+        url=f"{base_url}/sentences",
+        method="GET",
+        json=factories.generate_dict_factory(factories.SentencesResponseFactory)(),
+    )
+    httpx_mock.add_response(
+        url=f"{base_url}/paragraphs",
+        method="GET",
+        json=factories.generate_dict_factory(factories.ParagraphsResponseFactory)(),
+    )
+
+    assert transcript.export_subtitles_srt() == "srt"
+    assert transcript.export_subtitles_vtt() == "vtt"
+    assert transcript.word_search(["hello"])
+    assert transcript.get_sentences()
+    assert transcript.get_paragraphs()
+
+    assert [request.url.path for request in httpx_mock.get_requests()] == [
+        "/v2/transcript/t1/srt",
+        "/v2/transcript/t1/vtt",
+        "/v2/transcript/t1/word-search",
+        "/v2/transcript/t1/sentences",
+        "/v2/transcript/t1/paragraphs",
+    ]
+
+
 def test_get_by_id_completed(httpx_mock: HTTPXMock):
     """
     Tests that a completed transcript can be retrieved by its ID.
