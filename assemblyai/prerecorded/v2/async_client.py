@@ -23,7 +23,7 @@ from typing_extensions import Self
 from ... import async_client as _async_client
 from ... import types
 from . import async_api
-from ._base import _BaseTranscriber, check_config, is_url
+from ._base import _BaseTranscriber, _peek_length, check_config, is_url
 from .async_transcript import AsyncTranscript, _open_binary, _run_in_thread
 
 AudioSource = Union[str, bytes, bytearray, "os.PathLike[str]", BinaryIO]
@@ -34,24 +34,6 @@ _UPLOAD_CHUNK_SIZE = 1024 * 1024
 
 # Matches the thread-pool size the sync `Transcriber` uses for group submissions.
 _DEFAULT_MAX_CONCURRENCY = 8
-
-
-def _peek_length(stream: BinaryIO) -> Optional[int]:
-    """
-    Returns the logical bytes left in `stream`, or `None` if the size is unknown.
-
-    A known size lets the upload send `Content-Length`. Pipes and sockets
-    cannot report a size.
-    """
-
-    try:
-        offset = stream.tell()
-        length = stream.seek(0, os.SEEK_END)
-        stream.seek(offset)
-    except (AttributeError, OSError, ValueError):
-        return None
-
-    return max(length - offset, 0)
 
 
 async def _aiter_stream(

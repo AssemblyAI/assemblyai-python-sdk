@@ -10,7 +10,7 @@ from ... import api as _root_api
 from ... import client as _client
 from ... import types
 from . import api
-from ._base import _BaseTranscriber, check_config, is_url
+from ._base import _BaseTranscriber, _peek_length, check_config, is_url
 from .transcript import Transcript
 from .transcript_group import TranscriptGroup
 
@@ -47,9 +47,12 @@ class _TranscriberImpl(_BaseTranscriber):
             )
 
         if hasattr(data, "read"):
+            # httpx would declare the whole file's size, not the bytes left to read.
+            length = _peek_length(data)
             return _root_api.upload_file(
                 client=self._client.http_client,
                 audio_file=data,
+                headers=None if length is None else {"Content-Length": str(length)},
             )
 
         raise TypeError(f"unsupported audio input type: {type(data).__name__}")
