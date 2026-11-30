@@ -18,3 +18,19 @@ def test_configuration_are_none_by_default():
             pytest.fail(
                 f"Configuration field {name} is {value} and not None by default."
             )
+
+
+def test_set_webhook_without_auth_clears_previous_auth_header():
+    config = aai.TranscriptionConfig().set_webhook(
+        "https://a.example/hook", "Authorization", "secret"
+    )
+    config.set_webhook("https://b.example/hook")
+
+    assert config.webhook_url == "https://b.example/hook"
+    assert config.webhook_auth_header_name is None
+    assert config.webhook_auth_header_value is None
+
+
+def test_set_webhook_requires_both_auth_header_parts():
+    with pytest.raises(ValueError):
+        aai.TranscriptionConfig().set_webhook("https://a.example/hook", "X-Token")
