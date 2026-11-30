@@ -1,4 +1,5 @@
 import json
+from typing import List
 
 import httpx
 import pytest
@@ -217,6 +218,74 @@ async def test_chat_completions_stream_yields_chunks(httpx_mock: HTTPXMock):
     # Then it yields parsed chunks
     assert len(chunks) == 1
     assert chunks[0].choices[0].delta.content == "Hello"
+
+
+def _sse_chunk(content: str, line_end: str = "\n") -> bytes:
+    """One OpenAI-shaped `data:` event, with non-ASCII characters left raw."""
+    chunk = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "claude-sonnet-5",
+        "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+    }
+    data = json.dumps(chunk, ensure_ascii=False)
+    return f"data: {data}{line_end}{line_end}".encode()
+
+
+async def _stream_contents(httpx_mock: HTTPXMock, pieces: List[bytes]) -> List[str]:
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        stream=IteratorStream(pieces),
+        headers={"content-type": "text/event-stream"},
+    )
+    async with aai.AsyncLLMGateway() as gateway:
+        stream = await gateway.chat.completions.create(
+            model="claude-sonnet-5",
+            messages=[{"role": "user", "content": "Hi"}],
+            stream=True,
+        )
+        return [chunk.choices[0].delta.content async for chunk in stream]
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85"])
+async def test_chat_completions_stream_keeps_unicode_line_separators(
+    httpx_mock: HTTPXMock, separator: str
+):
+    # Given a delta carrying a character that str.splitlines() breaks at but
+    # SSE does not, sent unescaped as JSON allows
+    content = f"Line one{separator}line two"
+
+    # When consuming the stream
+    contents = await _stream_contents(
+        httpx_mock, [_sse_chunk(content), _sse_chunk(" end."), b"data: [DONE]\n\n"]
+    )
+
+    # Then the data line is not cut in two and the character survives
+    assert contents == [content, " end."]
+
+
+@pytest.mark.parametrize("line_end", ["\r\n", "\n", "\r"])
+async def test_chat_completions_stream_joins_lines_split_across_reads(
+    httpx_mock: HTTPXMock, line_end: str
+):
+    # Given an event stream delivered one byte per read, so every line, every
+    # multi-byte character and every CRLF is split across reads
+    body = (
+        _sse_chunk("Hello", line_end)
+        + _sse_chunk(" w\u00f6rld", line_end)
+        + f"data: [DONE]{line_end}{line_end}".encode()
+    )
+
+    # When consuming the stream
+    contents = await _stream_contents(
+        httpx_mock, [body[i : i + 1] for i in range(len(body))]
+    )
+
+    # Then each event is parsed once, whole
+    assert contents == ["Hello", " w\u00f6rld"]
 
 
 _UNDERSTANDING_RESPONSE = {
