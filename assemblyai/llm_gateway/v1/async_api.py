@@ -18,6 +18,8 @@ from .api import (
     ENDPOINT_UNDERSTANDING_VALIDATE,
     _cut_error,
     _error_from_response,
+    _is_json,
+    _not_streamed_error,
 )
 
 __all__ = [
@@ -100,8 +102,10 @@ async def stream_completion(
     framing was not verified and may not parse into `LLMGatewayCompletionChunk`.
 
     Raises: `LLMGatewayError` if the request fails before any bytes stream,
-        or if the body is cut mid-stream (a dropped connection, a protocol
-        error or a read timeout).
+        if the body is cut mid-stream (a dropped connection, a protocol error
+        or a read timeout), or if the gateway answers with a single
+        non-streamed JSON response, as it does for models that don't support
+        streaming.
     """
     async with client.stream(
         "POST",
@@ -112,6 +116,10 @@ async def stream_completion(
         if response.status_code != httpx.codes.OK:
             await response.aread()
             raise _error_from_response(response)
+
+        if _is_json(response):
+            await response.aread()
+            raise _not_streamed_error(response, body.get("model"))
 
         async for line in _aiter_stream_lines(response):
             if not line.startswith("data: "):

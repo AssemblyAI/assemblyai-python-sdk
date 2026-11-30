@@ -136,7 +136,9 @@ class AsyncCompletionsResource(_base._BaseResource):
         With `stream=True`, resolves to an async iterator of
         `LLMGatewayCompletionChunk` instead of a single
         `LLMGatewayChatCompletion`. Chunk parsing is verified for
-        OpenAI-routed models only.
+        OpenAI-routed models only. A model that doesn't support streaming
+        answers with a single non-streamed response instead; the iterator
+        then raises `LLMGatewayError`.
 
         Raises: `LLMGatewayError` if the request fails. A stream sends its
             request when iteration starts, so for a stream the iteration
