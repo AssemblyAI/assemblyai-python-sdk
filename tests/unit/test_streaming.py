@@ -1868,6 +1868,44 @@ def test_handler_exception_does_not_block_shutdown(mocker: MockFixture):
     client.disconnect(terminate=True)
 
 
+@pytest.mark.parametrize(
+    "code, reason, expected_message, expected_reason",
+    [
+        (
+            3006,
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Input validation error: Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+        ),
+        (3006, "", "Input validation error", None),
+        (1008, "Invalid API key", "Invalid API key", "Invalid API key"),
+    ],
+)
+def test_close_error_keeps_the_server_close_reason(
+    mocker: MockFixture, code, reason, expected_message, expected_reason
+):
+    close_exc = ConnectionClosed(rcvd=Close(code, reason), sent=None)
+    fake_ws = _FakeWebSocket(recv_script=[close_exc], send_raises=close_exc)
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect",
+        return_value=fake_ws,
+    )
+    received = []
+
+    client = StreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    client.on(StreamingEvents.Error, lambda _client, err: received.append(err))
+    _connect_and_wait(client, _default_params())
+
+    assert len(received) == 1
+    assert str(received[0]) == expected_message
+    assert received[0].code == code
+    assert received[0].reason == expected_reason
+
+    client.disconnect()
+
+
 def test_invalid_status_401_during_connect(mocker: MockFixture):
     # Given: websocket_connect raises InvalidStatus carrying an HTTP 401 response
     response = SimpleNamespace(status_code=401)
