@@ -2084,10 +2084,12 @@ aai.settings.http_timeout = 60.0
 # The polling interval in seconds for long-running requests, default is 3.0
 aai.settings.polling_interval = 10.0
 
-# Per-operation timeouts for the sync API: transcribe() (default 60.0) and
-# transcribe_live() (default 180.0). Like every httpx timeout these bound each
-# socket operation, not the request end to end, so the live value does not
-# need to cover the length of the recording.
+# Per-operation timeouts for the sync API. transcribe(), transcribe_live() and
+# open_live() send the audio over the same streamed connection and all use
+# sync_live_http_timeout (default 180.0); sync_http_timeout (default 60.0) only
+# bounds warm(), which caps it at 10 seconds. Like every httpx timeout these
+# bound each socket operation, not the request end to end, so the live value
+# does not need to cover the length of the recording.
 aai.settings.sync_http_timeout = 60.0
 aai.settings.sync_live_http_timeout = 180.0
 
