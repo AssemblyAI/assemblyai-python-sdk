@@ -120,7 +120,9 @@ class CompletionsResource(_base._BaseResource):
 
         With `stream=True`, returns an iterator of `LLMGatewayCompletionChunk`
         instead of a single `LLMGatewayChatCompletion`. Chunk parsing is
-        verified for OpenAI-routed models only.
+        verified for OpenAI-routed models only. A model that doesn't support
+        streaming answers with a single non-streamed response instead; the
+        iterator then raises `LLMGatewayError`.
 
         Raises: `LLMGatewayError` if the request fails (for a stream, only if
             it fails before any bytes are received — a failure mid-stream

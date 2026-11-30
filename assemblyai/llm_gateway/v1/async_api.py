@@ -17,6 +17,8 @@ from .api import (
     ENDPOINT_UNDERSTANDING,
     ENDPOINT_UNDERSTANDING_VALIDATE,
     _error_from_response,
+    _is_json,
+    _not_streamed_error,
 )
 
 __all__ = [
@@ -88,7 +90,9 @@ async def stream_completion(
     SSE lines terminated by `data: [DONE]`); other providers' streaming
     framing was not verified and may not parse into `LLMGatewayCompletionChunk`.
 
-    Raises: `LLMGatewayError` if the request fails before any bytes stream.
+    Raises: `LLMGatewayError` if the request fails before any bytes stream,
+        or if the gateway answers with a single non-streamed JSON response, as
+        it does for models that don't support streaming.
     """
     async with client.stream(
         "POST",
@@ -99,6 +103,10 @@ async def stream_completion(
         if response.status_code != httpx.codes.OK:
             await response.aread()
             raise _error_from_response(response)
+
+        if _is_json(response):
+            await response.aread()
+            raise _not_streamed_error(response, body.get("model"))
 
         async for line in response.aiter_lines():
             if not line.startswith("data: "):

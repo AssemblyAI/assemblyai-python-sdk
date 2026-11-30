@@ -55,6 +55,31 @@ def _error_from_response(response: httpx.Response) -> types.LLMGatewayError:
     )
 
 
+def _is_json(response: httpx.Response) -> bool:
+    content_type = response.headers.get("content-type", "")
+    return content_type.split(";")[0].strip().lower() == "application/json"
+
+
+def _not_streamed_error(response: httpx.Response, model: Any) -> types.LLMGatewayError:
+    """
+    Builds the error for a `stream=True` request answered with a single JSON
+    completion, which the gateway sends for models that don't support
+    streaming.
+    """
+    request_id: Optional[str] = None
+    try:
+        request_id = response.json().get("request_id")
+    except Exception:
+        pass
+
+    return types.LLMGatewayError(
+        f"model {model!r} returned a non-streamed response because it does not "
+        "support streaming; call create() without stream=True",
+        status_code=response.status_code,
+        request_id=request_id,
+    )
+
+
 def list_models(
     client: httpx.Client,
     *,
@@ -122,7 +147,9 @@ def stream_completion(
     SSE lines terminated by `data: [DONE]`); other providers' streaming
     framing was not verified and may not parse into `LLMGatewayCompletionChunk`.
 
-    Raises: `LLMGatewayError` if the request fails before any bytes stream.
+    Raises: `LLMGatewayError` if the request fails before any bytes stream,
+        or if the gateway answers with a single non-streamed JSON response, as
+        it does for models that don't support streaming.
     """
     with client.stream(
         "POST",
@@ -133,6 +160,10 @@ def stream_completion(
         if response.status_code != httpx.codes.OK:
             response.read()
             raise _error_from_response(response)
+
+        if _is_json(response):
+            response.read()
+            raise _not_streamed_error(response, body.get("model"))
 
         for line in response.iter_lines():
             if not line.startswith("data: "):
