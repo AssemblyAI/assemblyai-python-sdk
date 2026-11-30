@@ -1954,6 +1954,8 @@ class TranscriptionConfig:
             auth_header_name: The name of the header that is sent when the `url` is being called.
             auth_header_value: The value of the `auth_header_name` that is sent when the `url` is being called.
 
+        The auth header is only set when both `auth_header_name` and `auth_header_value`
+        are given. Otherwise any previously set auth header is removed.
         """
 
         if url is None:
@@ -1967,6 +1969,9 @@ class TranscriptionConfig:
         if auth_header_name and auth_header_value:
             self._raw_transcription_config.webhook_auth_header_name = auth_header_name
             self._raw_transcription_config.webhook_auth_header_value = auth_header_value
+        else:
+            self._raw_transcription_config.webhook_auth_header_name = None
+            self._raw_transcription_config.webhook_auth_header_value = None
 
         return self
 
