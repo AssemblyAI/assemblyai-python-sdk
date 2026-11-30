@@ -638,6 +638,37 @@ async def test_live_session_abort_after_completion_is_a_no_op(monkeypatch):
         assert await session.result() is result
 
 
+async def test_live_session_result_raises_when_aborted_while_waiting(monkeypatch):
+    # Given a session whose upload is still in flight when result() waits
+    upload_may_finish = asyncio.Event()
+
+    async def slow_transport(client, **kwargs):
+        await upload_may_finish.wait()
+        async for _chunk in kwargs["chunks"]:
+            pass
+        return aai.DictationResponse.parse_obj(_OK_RESPONSE)
+
+    monkeypatch.setattr(async_api, "transcribe_live", slow_transport)
+
+    async with aai.AsyncDictationTranscriber() as transcriber:
+        session = transcriber.open_live()
+        session.write(b"RIFF")
+        waiter = asyncio.ensure_future(session.result())
+        await asyncio.sleep(0)
+        assert session.closed
+
+        # When it is aborted while result() is waiting
+        aborter = asyncio.ensure_future(session.abort())
+        await asyncio.sleep(0)
+        upload_may_finish.set()
+        await aborter
+
+        # Then result() raises the documented RuntimeError, not the private
+        # exception the producer uses to stop the upload
+        with pytest.raises(RuntimeError, match="aborted; there is no result"):
+            await waiter
+
+
 async def test_live_session_rejects_other_products_configs():
     async with aai.AsyncDictationTranscriber() as transcriber:
         with pytest.raises(TypeError, match="expects DictationConfig"):
