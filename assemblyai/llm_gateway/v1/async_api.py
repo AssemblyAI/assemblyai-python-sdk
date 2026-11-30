@@ -5,7 +5,7 @@ Calls the same endpoints as their sync twins and raises the same
 """
 
 import json
-from typing import Any, AsyncIterator, Dict
+from typing import Any, AsyncIterable, AsyncIterator, Dict
 
 import httpx
 
@@ -17,6 +17,7 @@ from .api import (
     ENDPOINT_UNDERSTANDING,
     ENDPOINT_UNDERSTANDING_VALIDATE,
     _error_from_response,
+    _split_sse_lines,
 )
 
 __all__ = [
@@ -26,6 +27,17 @@ __all__ = [
     "create_understanding",
     "validate_understanding",
 ]
+
+
+async def _aiter_sse_lines(texts: AsyncIterable[str]) -> AsyncIterator[str]:
+    """The asyncio counterpart of `api._iter_sse_lines`."""
+    rest = ""
+    async for text in texts:
+        lines, rest = _split_sse_lines(rest + text)
+        for line in lines:
+            yield line
+    if rest:
+        yield rest.rstrip("\r")
 
 
 async def list_models(
@@ -100,7 +112,7 @@ async def stream_completion(
             await response.aread()
             raise _error_from_response(response)
 
-        async for line in response.aiter_lines():
+        async for line in _aiter_sse_lines(response.aiter_text()):
             if not line.startswith("data: "):
                 continue
             payload = line[len("data: ") :].strip()

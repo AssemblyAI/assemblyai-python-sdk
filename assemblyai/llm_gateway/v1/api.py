@@ -1,5 +1,6 @@
 import json
-from typing import Any, Dict, Iterator, List, Optional
+import re
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import httpx
 
@@ -11,6 +12,32 @@ ENDPOINT_CHAT_COMPLETIONS = "/v1/chat/completions"
 ENDPOINT_UNDERSTANDING = "/v1/understanding"
 ENDPOINT_UNDERSTANDING_VALIDATE = "/v1/understanding/validate"
 ENDPOINT_DECISIONS = "/v1/decisions"
+
+# SSE ends a line at CRLF, LF or CR and nowhere else. httpx's `iter_lines()`
+# follows `str.splitlines()`, which also splits at U+2028, U+2029, U+0085 and
+# other characters that JSON leaves unescaped inside strings.
+_SSE_LINE_END = re.compile("\r\n|\r|\n")
+
+
+def _split_sse_lines(text: str) -> Tuple[List[str], str]:
+    """
+    Splits off the complete lines in `text` and returns them with the
+    unterminated rest. A trailing CR stays in the rest, since it may be the
+    first half of a CRLF split across reads.
+    """
+    end = len(text) - 1 if text.endswith("\r") else len(text)
+    lines = _SSE_LINE_END.split(text[:end])
+    return lines[:-1], lines[-1] + text[end:]
+
+
+def _iter_sse_lines(texts: Iterable[str]) -> Iterator[str]:
+    """Yields the lines of an event stream read as pieces of decoded text."""
+    rest = ""
+    for text in texts:
+        lines, rest = _split_sse_lines(rest + text)
+        yield from lines
+    if rest:
+        yield rest.rstrip("\r")
 
 
 def _error_from_response(response: httpx.Response) -> types.LLMGatewayError:
@@ -134,7 +161,7 @@ def stream_completion(
             response.read()
             raise _error_from_response(response)
 
-        for line in response.iter_lines():
+        for line in _iter_sse_lines(response.iter_text()):
             if not line.startswith("data: "):
                 continue
             payload = line[len("data: ") :].strip()
