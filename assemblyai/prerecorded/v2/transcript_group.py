@@ -110,17 +110,25 @@ class TranscriptGroup:
 
     @classmethod
     def get_by_ids(
-        cls, transcript_ids: List[str]
+        cls,
+        transcript_ids: List[str],
+        *,
+        client: Optional[_client.Client] = None,
     ) -> Union[Self, Tuple[Self, List[types.AssemblyAIError]]]:
-        return cls(transcript_ids=transcript_ids).wait_for_completion()
+        return cls(transcript_ids=transcript_ids, client=client).wait_for_completion()
 
     @classmethod
     def get_by_ids_async(
-        cls, transcript_ids: List[str]
+        cls,
+        transcript_ids: List[str],
+        *,
+        client: Optional[_client.Client] = None,
     ) -> concurrent.futures.Future[
         Union[Self, Tuple[Self, List[types.AssemblyAIError]]]
     ]:
-        return cls(transcript_ids=transcript_ids).wait_for_completion_async()
+        return cls(
+            transcript_ids=transcript_ids, client=client
+        ).wait_for_completion_async()
 
     @property
     def status(self) -> types.TranscriptStatus:

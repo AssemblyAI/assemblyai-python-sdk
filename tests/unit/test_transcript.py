@@ -402,6 +402,37 @@ def test_get_by_id_fails(httpx_mock: HTTPXMock):
     assert len(httpx_mock.get_requests()) == 1
 
 
+@pytest.mark.parametrize(
+    "method, http_method, factory_class",
+    [
+        ("get_by_id", "GET", factories.TranscriptCompletedResponseFactory),
+        ("get_by_id_async", "GET", factories.TranscriptCompletedResponseFactory),
+        ("delete_by_id", "DELETE", factories.TranscriptDeletedResponseFactory),
+        ("delete_by_id_async", "DELETE", factories.TranscriptDeletedResponseFactory),
+    ],
+)
+def test_by_id_classmethods_send_with_the_given_client(
+    httpx_mock: HTTPXMock, method, http_method, factory_class
+):
+    mock_transcript_response = factories.generate_dict_factory(factory_class)()
+    transcript_id = mock_transcript_response["id"]
+    httpx_mock.add_response(
+        url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{transcript_id}",
+        status_code=httpx.codes.OK,
+        method=http_method,
+        json=mock_transcript_response,
+    )
+    client = aai.Client(api_key="tenant-key")
+
+    result = getattr(aai.Transcript, method)(transcript_id, client=client)
+    transcript = result.result() if method.endswith("_async") else result
+
+    assert transcript.id == transcript_id
+    assert [r.headers["authorization"] for r in httpx_mock.get_requests()] == [
+        "tenant-key"
+    ]
+
+
 def test_get_by_id_async(httpx_mock: HTTPXMock):
     transcript_id = "123"
     factory_class = factories.TranscriptCompletedResponseFactory

@@ -221,8 +221,12 @@ class _TranscriptImpl:
                     f.write(chunk)
 
     @classmethod
-    def delete_by_id(cls, transcript_id: str) -> Transcript:
-        client = _client.Client.get_default()
+    def delete_by_id(
+        cls,
+        transcript_id: str,
+        client: Optional[_client.Client] = None,
+    ) -> Transcript:
+        client = client or _client.Client.get_default()
         response = api.delete_transcript(
             client=client.http_client, transcript_id=transcript_id
         )
@@ -291,49 +295,77 @@ class Transcript(_BaseTranscript):
         return self
 
     @classmethod
-    def get_by_id(cls, transcript_id: str) -> Self:
+    def get_by_id(
+        cls,
+        transcript_id: str,
+        *,
+        client: Optional[_client.Client] = None,
+    ) -> Self:
         """Fetch an existing transcript. Blocks until the transcript is completed.
 
         Args:
             transcript_id: the id of the transcript to fetch
+            client: the `Client` to send the request with. If `None` is given,
+                the default client built from the global settings is used.
 
         Returns:
             The transcript object identified by the given id.
         """
-        return cls(transcript_id=transcript_id).wait_for_completion()
+        return cls(transcript_id=transcript_id, client=client).wait_for_completion()
 
     @classmethod
-    def get_by_id_async(cls, transcript_id: str) -> concurrent.futures.Future[Self]:
+    def get_by_id_async(
+        cls,
+        transcript_id: str,
+        *,
+        client: Optional[_client.Client] = None,
+    ) -> concurrent.futures.Future[Self]:
         """Fetch an existing transcript asynchronously.
 
         Args:
             transcript_id: the id of the transcript to fetch
+            client: the `Client` to send the request with. If `None` is given,
+                the default client built from the global settings is used.
 
         Returns:
             A future that will resolve to the transcript object identified by the given id.
         """
-        return cls(transcript_id=transcript_id).wait_for_completion_async()
+        return cls(
+            transcript_id=transcript_id, client=client
+        ).wait_for_completion_async()
 
     @classmethod
-    def delete_by_id(cls, transcript_id: str) -> Transcript:
+    def delete_by_id(
+        cls,
+        transcript_id: str,
+        *,
+        client: Optional[_client.Client] = None,
+    ) -> Transcript:
         """Delete an existing transcript. Blocks until the transcript is completed.
 
         Args:
             transcript_id: the id of the transcript to delete
+            client: the `Client` to send the request with. If `None` is given,
+                the default client built from the global settings is used.
 
         Returns:
             A transcript object identified by the given id, with relevant fields/attributes cleared.
         """
-        return _TranscriptImpl.delete_by_id(transcript_id)
+        return _TranscriptImpl.delete_by_id(transcript_id, client=client)
 
     @classmethod
     def delete_by_id_async(
-        cls, transcript_id: str
+        cls,
+        transcript_id: str,
+        *,
+        client: Optional[_client.Client] = None,
     ) -> concurrent.futures.Future[Transcript]:
         """Delete an existing transcript asynchronously.
 
         Args:
             transcript_id: the id of the transcript to delete
+            client: the `Client` to send the request with. If `None` is given,
+                the default client built from the global settings is used.
 
         Returns:
             A future that will resolve to a transcript object identified by the given id, with relevant fields/attributes cleared.
@@ -341,7 +373,7 @@ class Transcript(_BaseTranscript):
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             future_transcript = executor.submit(
-                _TranscriptImpl.delete_by_id, transcript_id
+                _TranscriptImpl.delete_by_id, transcript_id, client=client
             )
         return future_transcript
 
