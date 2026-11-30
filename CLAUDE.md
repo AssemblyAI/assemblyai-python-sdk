@@ -603,8 +603,9 @@ for answer in result.answers:
 
 **Errors**: every failure raises `aai.LLMGatewayError` (an `aai.AssemblyAIError`) with
 `.status_code`, `.request_id`, and `.errors` (validation messages, when the server sent any).
-For a stream, only a failure before the first byte raises — a mid-stream failure truncates the
-iterator.
+A stream sends its request when iteration starts, so for a stream the iteration raises the
+error: before the first chunk if the request is refused, or after the chunks already received
+if the body is cut mid-stream (retry the request then).
 
 **Unknown server fields survive**: response models allow extras, so a field the gateway adds is
 readable as an attribute without an SDK upgrade, and collections the server sends as `null` are
