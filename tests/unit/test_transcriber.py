@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import os
 from unittest.mock import mock_open, patch
@@ -71,6 +72,68 @@ def test_upload_file_fails(httpx_mock: HTTPXMock):
     # check whether the TranscriptError contains the specified error message
     assert returned_error_message in str(excinfo.value)
     assert httpx.codes.INTERNAL_SERVER_ERROR == excinfo.value.status_code
+
+
+@pytest.mark.parametrize("in_memory", [True, False])
+def test_upload_file_sends_the_rest_of_a_partially_read_file_object(
+    httpx_mock: HTTPXMock, tmp_path, in_memory: bool
+):
+    """
+    Tests that a file object which has already been read from uploads only
+    its remaining bytes, with a `Content-Length` that matches them.
+    """
+
+    audio = os.urandom(128)
+    audio_path = tmp_path / "audio.wav"
+    audio_path.write_bytes(audio)
+
+    httpx_mock.add_response(
+        url=f"{aai.settings.base_url}{ENDPOINT_UPLOAD}",
+        status_code=httpx.codes.OK,
+        method="POST",
+        json={"upload_url": "https://example.org/audio.wav"},
+    )
+
+    with io.BytesIO(audio) if in_memory else open(audio_path, "rb") as stream:
+        stream.read(28)
+        aai.Transcriber().upload_file(stream)
+
+    request = httpx_mock.get_requests()[0]
+    assert request.content == audio[28:]
+    assert request.headers["content-length"] == str(len(audio) - 28)
+
+
+def test_upload_file_streams_a_file_object_of_unknown_size(httpx_mock: HTTPXMock):
+    """
+    Tests that a file object which cannot report its size is still uploaded,
+    with chunked transfer encoding.
+    """
+
+    class Unseekable(io.RawIOBase):
+        def __init__(self, data: bytes) -> None:
+            self._data = io.BytesIO(data)
+
+        def readable(self) -> bool:
+            return True
+
+        def readinto(self, buffer) -> int:
+            return self._data.readinto(buffer)
+
+    audio = os.urandom(128)
+
+    httpx_mock.add_response(
+        url=f"{aai.settings.base_url}{ENDPOINT_UPLOAD}",
+        status_code=httpx.codes.OK,
+        method="POST",
+        json={"upload_url": "https://example.org/audio.wav"},
+    )
+
+    aai.Transcriber().upload_file(io.BufferedReader(Unseekable(audio)))
+
+    request = httpx_mock.get_requests()[0]
+    assert request.content == audio
+    assert "content-length" not in request.headers
+    assert request.headers["transfer-encoding"] == "chunked"
 
 
 def test_submit_url_succeeds(httpx_mock: HTTPXMock):
