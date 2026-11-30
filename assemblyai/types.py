@@ -1963,10 +1963,15 @@ class TranscriptionConfig:
 
             return self
 
+        if (auth_header_name is None) != (auth_header_value is None):
+            raise ValueError(
+                "auth_header_name and auth_header_value must be set together"
+            )
+
+        # Always overwrite, so a previous webhook's secret isn't sent to the new URL.
         self._raw_transcription_config.webhook_url = url
-        if auth_header_name and auth_header_value:
-            self._raw_transcription_config.webhook_auth_header_name = auth_header_name
-            self._raw_transcription_config.webhook_auth_header_value = auth_header_value
+        self._raw_transcription_config.webhook_auth_header_name = auth_header_name
+        self._raw_transcription_config.webhook_auth_header_value = auth_header_value
 
         return self
 
