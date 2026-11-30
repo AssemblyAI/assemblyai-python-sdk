@@ -1,3 +1,4 @@
+import threading
 from typing import Any, Dict, List
 from urllib.parse import urlencode
 
@@ -422,6 +423,27 @@ def test_get_by_id_async(httpx_mock: HTTPXMock):
     assert transcript.status == aai.TranscriptStatus.completed
     assert transcript.id == transcript_id
     assert transcript.error is None
+
+
+def test_wait_for_completion_async_leaves_no_thread_running(httpx_mock: HTTPXMock):
+    transcript_id = "123"
+    httpx_mock.add_response(
+        url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{transcript_id}",
+        status_code=httpx.codes.OK,
+        method="GET",
+        json=factories.generate_dict_factory(
+            factories.TranscriptCompletedResponseFactory
+        )(),
+    )
+    threads_before = set(threading.enumerate())
+
+    transcript = aai.Transcript.get_by_id_async(transcript_id).result()
+
+    assert transcript.status == aai.TranscriptStatus.completed
+    new_threads = set(threading.enumerate()) - threads_before
+    for thread in new_threads:
+        thread.join(timeout=1)
+    assert [t for t in new_threads if t.is_alive()] == []
 
 
 def test_delete_by_id(httpx_mock: HTTPXMock):
