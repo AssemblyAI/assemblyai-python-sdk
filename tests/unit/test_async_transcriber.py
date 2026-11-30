@@ -140,6 +140,22 @@ async def test_transcribe_passes_config(httpx_mock: HTTPXMock):
     assert submission["speaker_labels"] is True
 
 
+async def test_submit_sends_unmodeled_raw_config_fields(httpx_mock: HTTPXMock):
+    # Given a config with a field the SDK does not model yet
+    _mock_submit(httpx_mock, _processing_response("some-id"))
+    config = aai.TranscriptionConfig(speaker_labels=True)
+    config.raw.some_new_server_option = "on"
+
+    # When submitting
+    async with aai.AsyncTranscriber() as transcriber:
+        await transcriber.submit("https://example.org/audio.wav", config=config)
+
+    # Then the field travels in the submission body
+    submission = json.loads(httpx_mock.get_requests()[0].read())
+    assert submission["speaker_labels"] is True
+    assert submission["some_new_server_option"] == "on"
+
+
 async def test_submit_does_not_poll(httpx_mock: HTTPXMock):
     # Given a job that comes back as processing
     transcript_id = "some-id"
