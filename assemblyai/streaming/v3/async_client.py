@@ -3,7 +3,17 @@ import collections.abc
 import inspect
 import json
 import logging
-from typing import Any, AsyncIterable, Callable, Dict, Iterable, Optional, Union
+from typing import (
+    Any,
+    AsyncIterable,
+    Callable,
+    Dict,
+    Iterable,
+    Optional,
+    Tuple,
+    Type,
+    Union,
+)
 
 import httpx
 import websockets
@@ -11,17 +21,24 @@ from pydantic import BaseModel
 
 # Prefer the new asyncio client API (websockets >= 13). Fall back to the legacy
 # top-level connect for older versions the SDK still supports per ``setup.py``
-# (``websockets>=11.0``). The two APIs differ only in the header-kwarg name
-# (``additional_headers`` vs ``extra_headers``); the ``websocket_connect_async``
-# wrapper below papers that over so tests and callers see one entry point.
+# (``websockets>=11.0``). The two APIs differ in the header-kwarg name
+# (``additional_headers`` vs ``extra_headers``), which the
+# ``websocket_connect_async`` wrapper below papers over so tests and callers see
+# one entry point, and in the exception an HTTP rejection of the handshake
+# raises (``InvalidStatus`` vs the legacy ``InvalidStatusCode``).
 try:
     from websockets.asyncio.client import connect as _ws_connect
 
     _WS_HEADER_KW = "additional_headers"
+    _WS_REJECTIONS: Tuple[Type[Exception], ...] = (websockets.exceptions.InvalidStatus,)
 except ImportError:  # pragma: no cover - exercised on websockets <13 only
     from websockets.client import connect as _ws_connect  # type: ignore[no-redef]
 
     _WS_HEADER_KW = "extra_headers"
+    _WS_REJECTIONS = (
+        websockets.exceptions.InvalidStatus,
+        websockets.exceptions.InvalidStatusCode,  # type: ignore[attr-defined]
+    )
 
 from ._base import (
     _as_bytes_chunk,
@@ -166,12 +183,16 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
                     timeout=options.connect_timeout,
                 )
                 break
-            except websockets.exceptions.InvalidStatus as exc:
+            except _WS_REJECTIONS as exc:
                 # HTTP-level rejection (auth, quota, bad request): a retry would
-                # hit the same response, so fail fast.
-                status_code = getattr(
-                    getattr(exc, "response", None), "status_code", None
-                )
+                # hit the same response, so fail fast. The legacy client's
+                # InvalidStatusCode carries ``status_code``; InvalidStatus
+                # carries the ``response``.
+                status_code = getattr(exc, "status_code", None)
+                if status_code is None:
+                    status_code = getattr(
+                        getattr(exc, "response", None), "status_code", None
+                    )
                 await self._report_connection_closed(
                     RealTimeError(
                         message=f"WebSocket handshake rejected (HTTP {status_code})",
