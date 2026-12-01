@@ -3014,3 +3014,44 @@ def test_update_configuration_unknown_field_raises_and_sends_nothing(
 
     # Then: nothing is enqueued
     assert client._write_queue.qsize() == 0
+
+
+@pytest.mark.parametrize(
+    ("api_host", "expected_base_url"),
+    [
+        ("streaming.assemblyai.com", "https://streaming.assemblyai.com"),
+        ("wss://streaming.assemblyai.com", "https://streaming.assemblyai.com"),
+        ("ws://127.0.0.1:8080", "http://127.0.0.1:8080"),
+    ],
+)
+def test_create_temporary_token_derives_http_base_url(
+    api_host: str, expected_base_url: str
+):
+    client = StreamingClient(
+        StreamingClientOptions(api_key="test", api_host=api_host)
+    )
+    assert str(client._client._http_client.base_url).rstrip("/") == expected_base_url
+
+
+@pytest.mark.parametrize(
+    ("api_host", "expected_base_url"),
+    [
+        ("streaming.assemblyai.com", "https://streaming.assemblyai.com"),
+        ("wss://streaming.assemblyai.com", "https://streaming.assemblyai.com"),
+        ("ws://127.0.0.1:8080", "http://127.0.0.1:8080"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_async_create_temporary_token_derives_http_base_url(
+    api_host: str, expected_base_url: str
+):
+    from assemblyai.streaming.v3 import AsyncStreamingClient
+
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host=api_host)
+    )
+    http_client = client._client._get_or_create_client()
+    try:
+        assert str(http_client.base_url).rstrip("/") == expected_base_url
+    finally:
+        await client.disconnect()
