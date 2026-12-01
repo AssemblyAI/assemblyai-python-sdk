@@ -27,6 +27,7 @@ from ._base import (
     _as_bytes_chunk,
     _BaseStreamingClient,
     _build_headers,
+    _build_http_base_url,
     _build_uri,
     _dump_model,
     _dump_model_json,
@@ -564,7 +565,7 @@ class _AsyncHTTPClient:
             if self._api_key:
                 headers["Authorization"] = self._api_key
             self._http_client = httpx.AsyncClient(
-                base_url="https://" + self._api_host,
+                base_url=_build_http_base_url(self._api_host),
                 headers=headers,
             )
         return self._http_client
