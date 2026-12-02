@@ -3039,3 +3039,10 @@ class SyncTranscriptResponse(BaseModel):
     """End-to-end server-side request time in milliseconds: queue wait, auth,
     multipart parse, decode, inference, and serialization. ``None`` when the
     server predates the field."""
+
+    post_speech_ms: Optional[float] = None
+    """Live uploads only (``transcribe_live()``, ``open_live()``): milliseconds
+    from the last audio byte the server received to the finished transcript.
+    ``request_time_ms`` on a live upload includes the recording, so compare
+    latency with this field. ``None`` on ``transcribe()`` and from servers that
+    predate the field."""
