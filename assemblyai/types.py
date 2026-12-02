@@ -3036,9 +3036,10 @@ class SyncTranscriptResponse(BaseModel):
     "Server-generated UUID for this request. Record it to correlate with support."
 
     request_time_ms: Optional[float] = None
-    """End-to-end server-side request time in milliseconds: queue wait, auth,
-    multipart parse, decode, inference, and serialization. ``None`` when the
-    server predates the field."""
+    """Server-side request time in milliseconds: queue wait, auth, multipart
+    parse, decode and inference. Encoding the response itself is not included
+    (typically well under 1 ms); the ``Server-Timing`` header's ``total``
+    includes it. ``None`` when the server predates the field."""
 
     post_speech_ms: Optional[float] = None
     """Live uploads only (``transcribe_live()``, ``open_live()``): milliseconds
