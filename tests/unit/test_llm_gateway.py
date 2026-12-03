@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 from pytest_httpx import HTTPXMock, IteratorStream
@@ -375,6 +377,83 @@ def test_chat_completions_stream_yields_chunks(httpx_mock: HTTPXMock):
     assert all(isinstance(c, aai.LLMGatewayCompletionChunk) for c in chunks)
     assert chunks[0].choices[0].delta.content == "Hello"
     assert chunks[1].choices[0].finish_reason == "stop"
+
+
+def _mock_stream_with_data_spacing(
+    httpx_mock: HTTPXMock, data_prefix: str, done_prefix: str
+) -> None:
+    chunk = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "test-model",
+        "choices": [{"index": 0, "delta": {"content": "Hello"}, "finish_reason": None}],
+    }
+    after_done = {
+        **chunk,
+        "choices": [{"index": 0, "delta": {"content": "after done"}}],
+    }
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        headers={"content-type": "text/event-stream"},
+        stream=IteratorStream(
+            [
+                b": keepalive\r\nevent: message\r\n\r\ndata:\r\n\r\n",
+                f"{data_prefix}{json.dumps(chunk)}\r\n\r\n".encode(),
+                f"{done_prefix}[DONE]\r\n\r\n".encode(),
+                f"data: {json.dumps(after_done)}\r\n\r\n".encode(),
+            ]
+        ),
+    )
+
+
+@pytest.mark.parametrize("data_prefix", ["data:", "data: "])
+@pytest.mark.parametrize("done_prefix", ["data:", "data: "])
+def test_chat_completions_stream_accepts_optional_data_space(
+    httpx_mock: HTTPXMock, data_prefix: str, done_prefix: str
+):
+    # Given a mocked SSE stream with independently spaced data and [DONE] fields
+    _mock_stream_with_data_spacing(httpx_mock, data_prefix, done_prefix)
+    client = aai.Client(api_key="test")
+    try:
+        # When consuming a streaming completion
+        chunks = list(
+            aai.LLMGateway(client=client).chat.completions.create(
+                model="test-model",
+                messages=[{"role": "user", "content": "Hi"}],
+                stream=True,
+            )
+        )
+
+        # Then it yields only the chunk before [DONE] and closes the response
+        assert [chunk.choices[0].delta.content for chunk in chunks] == ["Hello"]
+        assert client.last_response.is_closed
+    finally:
+        client.http_client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data_prefix", ["data:", "data: "])
+@pytest.mark.parametrize("done_prefix", ["data:", "data: "])
+async def test_async_chat_completions_stream_accepts_optional_data_space(
+    httpx_mock: HTTPXMock, data_prefix: str, done_prefix: str
+):
+    # Given a mocked SSE stream with independently spaced data and [DONE] fields
+    _mock_stream_with_data_spacing(httpx_mock, data_prefix, done_prefix)
+    async with aai.AsyncClient(api_key="test") as client:
+        # When consuming an async streaming completion
+        stream = await aai.AsyncLLMGateway(client=client).chat.completions.create(
+            model="test-model",
+            messages=[{"role": "user", "content": "Hi"}],
+            stream=True,
+        )
+        chunks = [chunk async for chunk in stream]
+
+        # Then it yields only the chunk before [DONE] and closes the response
+        assert [chunk.choices[0].delta.content for chunk in chunks] == ["Hello"]
+        assert client.last_response.is_closed
 
 
 def test_chat_completions_stream_raises_on_setup_error(httpx_mock: HTTPXMock):
