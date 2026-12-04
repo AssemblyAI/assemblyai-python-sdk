@@ -483,14 +483,16 @@ result = aai.SyncTranscriber().transcribe(raw_pcm_bytes, config=config)
 <details>
   <summary>Set the transcription language</summary>
 
-`language_codes` steers the model toward one or more languages — a single-element list for monolingual audio, or several codes for multilingual audio. It is mutually exclusive with `prompt`; pass one or the other, not both.
+`language_codes` steers the model toward one or more languages — a single-element list for monolingual audio, or several codes for multilingual audio. A custom `prompt` replaces this steering.
+
+`en_au` and `en_uk` return English with Australian or British spelling, such as "colour" and "centre". The spelling also applies when you pass a custom `prompt`.
 
 ```python
 import assemblyai as aai
 
 aai.settings.api_key = "<YOUR_API_KEY>"
 
-config = aai.SyncTranscriptionConfig(language_codes=["es"])  # or ["en", "es"] for multilingual
+config = aai.SyncTranscriptionConfig(language_codes=["es"])  # or ["en", "es"] for multilingual, ["en_au"] for Australian spelling
 result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
 print(result.text)
 ```
