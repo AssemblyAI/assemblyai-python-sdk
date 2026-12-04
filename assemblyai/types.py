@@ -2935,8 +2935,6 @@ class SyncTranscriptionConfig(BaseModel):
     list (e.g. `["es"]`) for monolingual audio, or several codes (e.g.
     `["en", "es"]`) for multilingual audio. Overrides the default prompt
     to guide the model to the named language(s); ignored when `prompt` is set.
-    `en_au` and `en_uk` return English with Australian or British spelling
-    (e.g. "colour", "centre").
     Defaults to None. Supported: en, en_au, en_uk, es, de, fr, it, pt, tr,
     nl, sv, no, da, fi, hi, vi, ar, he, ja, ur, zh."""
 
