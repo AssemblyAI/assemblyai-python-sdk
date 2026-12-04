@@ -2936,7 +2936,8 @@ class SyncTranscriptionConfig(BaseModel):
     `["en", "es"]`) for multilingual audio. Overrides the default prompt
     to guide the model to the named language(s); ignored when `prompt` is set.
     Defaults to None. Supported: en, en_au, en_uk, es, de, fr, it, pt, tr,
-    nl, sv, no, da, fi, hi, vi, ar, he, ja, ur, zh."""
+    nl, sv, no, da, fi, hi, vi, ar, he, ja, ur, zh, ko, ca, gl, ru, ro, et,
+    fa, yue, af, mr, zu, xh, nn."""
 
     sample_rate: Optional[int] = None
     "Source sample rate in Hz. Required for raw PCM audio; ignored for WAV."
