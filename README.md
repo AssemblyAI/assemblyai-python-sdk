@@ -483,9 +483,9 @@ result = aai.SyncTranscriber().transcribe(raw_pcm_bytes, config=config)
 <details>
   <summary>Set the transcription language</summary>
 
-`language_codes` steers the model toward one or more languages — a single-element list for monolingual audio, or several codes for multilingual audio. A custom `prompt` replaces this steering.
+`language_codes` steers the model toward one or more languages — a single-element list for monolingual audio, or several codes for multilingual audio. It is mutually exclusive with `prompt`; pass one or the other, not both.
 
-`en_au` and `en_uk` return English with Australian or British spelling, such as "colour" and "centre". The spelling also applies when you pass a custom `prompt`.
+`en_au` and `en_uk` return English with Australian or British spelling, such as "colour" and "centre".
 
 ```python
 import assemblyai as aai
