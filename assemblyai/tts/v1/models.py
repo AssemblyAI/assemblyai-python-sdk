@@ -137,21 +137,25 @@ class TTSConfig(BaseModel):
     """
     Options for a Text-to-Speech request.
 
-    Every field is optional: the API speaks English with its default voice
-    (`aai-jane`) at 24 kHz as raw 16-bit PCM when nothing is set. Every voice
-    is named by `voice_id`. Unknown fields are rejected rather than silently
-    dropped, so a typo surfaces as a validation error. `speed` (only 1 is
-    supported) and `word_boundaries` (served by `/v1/speech/events`) are
-    left out on purpose.
+    Every field is optional: the API speaks English with the default voice of
+    English (`aai-kyla`) at 24 kHz as raw 16-bit PCM when nothing is set.
+    Every voice is named by `voice_id`. Unknown fields are rejected rather
+    than silently dropped, so a typo surfaces as a validation error. `speed`
+    (only 1 is supported) and `word_boundaries` (served by
+    `/v1/speech/events`) are left out on purpose.
     """
 
     voice_id: Optional[str] = None
     """The voice: a voice of the AssemblyAI voice library by its slug, such as
-    `aai-jane` (the default), `aai-alba` or `aai-michael`; a voice's ID (a
-    UUID); or the slug of one of the account's own cloned voices. The
-    dashboard shows the value that names each voice. A voice belongs to the
-    data zone it was created in: on the other zone's host it is
-    `voice_not_found`."""
+    `aai-kyla`, `aai-alba` or `aai-michael`; a voice's ID (a UUID); or the
+    slug of one of the account's own cloned voices. The dashboard shows the
+    value that names each voice. A voice belongs to the data zone it was
+    created in: on the other zone's host it is `voice_not_found`. Defaults
+    to the default voice of the request's language: `aai-kyla` in English
+    (also when `language` is left out), `aai-antonioluis` in Spanish,
+    `aai-magdalena` in German, `aai-giada` in Italian, `aai-nelson` in
+    Portuguese and `aai-donatien` in French. The defaults may change: name a
+    voice to keep the same one."""
 
     model_id: Optional[str] = None
     """The model to run the request on: `assemblyai-tts-1` (6 languages) or
@@ -237,8 +241,9 @@ class TTSResponseInfo(BaseModel):
     "The model that spoke, such as `assemblyai-tts-1` or `assemblyai-tts-1-1`."
 
     voice_id: Optional[str] = None
-    """The voice that spoke: the request's `voice_id`, or the default voice's
-    slug (`aai-jane`) when the request named none."""
+    """The voice that spoke: the request's `voice_id`, or the slug of the
+    language's default voice (such as `aai-kyla` in English) when the request
+    named none."""
 
     language: Optional[str] = None
     "The language used, lowercase."
