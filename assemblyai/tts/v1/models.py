@@ -158,11 +158,12 @@ class TTSConfig(BaseModel):
     voice to keep the same one."""
 
     model_id: Optional[str] = None
-    """The model to run the request on: `assemblyai-tts-1` (6 languages) or
-    `assemblyai-tts-1-1` (25 languages). Defaults to the region's default
-    model of the request's language: `assemblyai-tts-1` for the six languages
-    both models speak, `assemblyai-tts-1-1` for the other nineteen. A cloned
-    voice must be paired with it."""
+    """The model to run the request on: `assemblyai-tts-1-1` (25 languages) or
+    `assemblyai-tts-1` (6 languages). Defaults to the region's default model
+    of the request's language, `assemblyai-tts-1-1` in every language. Leave
+    it out unless you need a particular model, such as `assemblyai-tts-1` for
+    one of the six languages it speaks. A cloned voice must be paired with
+    it."""
 
     language: Optional[str] = None
     """The language, by its English name, such as `english` or `japanese`.
@@ -177,9 +178,9 @@ class TTSConfig(BaseModel):
     the eleven built-in voices (`aai-jane`, `aai-alba`, `aai-anna`,
     `aai-charles`, `aai-eve`, `aai-george`, `aai-jean`, `aai-mary`,
     `aai-michael`, `aai-paul`, `aai-vera`) included, work on both models. A
-    library voice of the other nineteen works only on `assemblyai-tts-1-1`:
-    to speak one in one of the first six languages, also set `model_id` to
-    `assemblyai-tts-1-1`."""
+    library voice of the other nineteen works only on `assemblyai-tts-1-1`,
+    in any of its 25 languages: with `model_id="assemblyai-tts-1"` it is
+    refused `voice_not_paired`."""
 
     sample_rate: Optional[int] = None
     "Output sample rate in Hz: 8000, 16000, 22050, 24000 (the default), 44100 or 48000."

@@ -900,7 +900,7 @@ except aai.DictationError as error:
 
 ### **Text-to-Speech Examples**
 
-`aai.TextToSpeech` speaks one text per HTTP request on the Text-to-Speech API. `synthesize()` returns the complete audio; `stream()` returns it as the API generates it, so playback can start long before the sentence ends. A text is 1 to 5,000 characters. Options go in a `TTSConfig`: the `voice_id` (a voice of the AssemblyAI voice library by its slug, such as `aai-kyla`, `aai-jane`, `aai-alba`, `aai-anna`, `aai-charles`, `aai-eve`, `aai-george`, `aai-jean`, `aai-mary`, `aai-michael`, `aai-paul`, `aai-vera` and thousands more; or a voice cloned by your account, by its UUID or slug), the `model_id` (`assemblyai-tts-1`, or `assemblyai-tts-1-1` for 25 languages), the `language` by its English name (`english`, `spanish`, `german`, `french`, `italian` and `portuguese` on both models; `japanese`, `vietnamese`, `chinese`, `swedish`, `dutch`, `russian`, `danish`, `hindi`, `arabic`, `norwegian`, `romanian`, `finnish`, `korean`, `urdu`, `catalan`, `hebrew`, `turkish`, `cantonese` and `afrikaans` on `assemblyai-tts-1-1`), the `sample_rate` (8000, 16000, 22050, 24000 by default, 44100, 48000), the `encoding` (`pcm_s16le` by default, `pcm_mulaw`/`pcm_alaw` for telephony, `mp3`) and the `container` (`raw` or `wav`). A per-call `TTSConfig` replaces the client's default config whole. Without a `voice_id`, a request speaks with the default voice of its language: `aai-kyla` in English (also when `language` is left out), `aai-antonioluis` in Spanish, `aai-magdalena` in German, `aai-giada` in Italian, `aai-nelson` in Portuguese and `aai-donatien` in French. The defaults may change: name a voice with `voice_id` to keep the same one. Voices are created and managed in the AssemblyAI dashboard.
+`aai.TextToSpeech` speaks one text per HTTP request on the Text-to-Speech API. `synthesize()` returns the complete audio; `stream()` returns it as the API generates it, so playback can start long before the sentence ends. A text is 1 to 5,000 characters. Options go in a `TTSConfig`: the `voice_id` (a voice of the AssemblyAI voice library by its slug, such as `aai-kyla`, `aai-jane`, `aai-alba`, `aai-anna`, `aai-charles`, `aai-eve`, `aai-george`, `aai-jean`, `aai-mary`, `aai-michael`, `aai-paul`, `aai-vera` and thousands more; or a voice cloned by your account, by its UUID or slug), the `model_id` (`assemblyai-tts-1-1`, the default, for 25 languages, or `assemblyai-tts-1` for six; best left out), the `language` by its English name (`english`, `spanish`, `german`, `french`, `italian` and `portuguese` on both models; `japanese`, `vietnamese`, `chinese`, `swedish`, `dutch`, `russian`, `danish`, `hindi`, `arabic`, `norwegian`, `romanian`, `finnish`, `korean`, `urdu`, `catalan`, `hebrew`, `turkish`, `cantonese` and `afrikaans` on `assemblyai-tts-1-1`), the `sample_rate` (8000, 16000, 22050, 24000 by default, 44100, 48000), the `encoding` (`pcm_s16le` by default, `pcm_mulaw`/`pcm_alaw` for telephony, `mp3`) and the `container` (`raw` or `wav`). A per-call `TTSConfig` replaces the client's default config whole. Without a `voice_id`, a request speaks with the default voice of its language: `aai-kyla` in English (also when `language` is left out), `aai-antonioluis` in Spanish, `aai-magdalena` in German, `aai-giada` in Italian, `aai-nelson` in Portuguese and `aai-donatien` in French. The defaults may change: name a voice with `voice_id` to keep the same one. Voices are created and managed in the AssemblyAI dashboard.
 
 Requests go to `aai.settings.tts_base_url`, `https://tts.us.assemblyai.com` by default; set it to `https://tts.eu.assemblyai.com` to keep them in the EU data zone. They share a connection pool of their own that keeps an idle connection for 120 seconds by default, so a request that follows the previous one within that time, such as a voice agent's next sentence, reuses its connection instead of opening a new one. If you set `aai.settings.keepalive_expiry` shorter than that, this pool uses it too; `aai.settings.tts_keepalive_expiry` sets this pool's idle time on its own. A client you pass as `client=` stays yours to close: `client.close()` closes both of its pools.
 
@@ -942,17 +942,13 @@ tts = aai.TextToSpeech()
 
 response = tts.synthesize(
     "こんにちは、AssemblyAIです。",
-    aai.TTSConfig(
-        voice_id="aai-jane",
-        language="japanese",
-        model_id="assemblyai-tts-1-1",
-    ),
+    aai.TTSConfig(voice_id="aai-jane", language="japanese"),
 )
 
 print(response.model, response.language)  # assemblyai-tts-1-1 japanese
 ```
 
-`assemblyai-tts-1-1` speaks 25 languages, and it is the default model of the nineteen that `assemblyai-tts-1` does not speak, so `model_id` can be left out for those. `assemblyai-tts-1` stays the default model of `english`, `spanish`, `german`, `french`, `italian` and `portuguese`: set `model_id="assemblyai-tts-1-1"` to run one of them on the newer model. A library voice of the nineteen newer languages works only on `assemblyai-tts-1-1`, so it needs that `model_id` to speak one of the first six languages. The voice library in the AssemblyAI dashboard lists the voices of each language.
+`assemblyai-tts-1-1` speaks 25 languages and is the default model in every one of them, so leave `model_id` out unless you need a particular model. `assemblyai-tts-1` speaks `english`, `spanish`, `german`, `french`, `italian` and `portuguese`: set `model_id="assemblyai-tts-1"` to keep one of them on that model. A library voice of the nineteen newer languages works only on `assemblyai-tts-1-1`. The voice library in the AssemblyAI dashboard lists the voices of each language.
 
 </details>
 
