@@ -203,10 +203,12 @@ config = aai.SyncTranscriptionConfig(
 result = aai.SyncTranscriber().transcribe("./reply.wav", config=config)
 ```
 
-**Language**: `language_codes` takes a list of ISO 639-1 codes — a single-element list
-for monolingual audio or several codes for multilingual audio — and steers the default
+**Language**: `language_codes` takes a list of ISO 639-1 codes, plus `en_au` and `en_uk`
+for English with Australian or British spelling — a single-element list for monolingual
+audio or several codes for multilingual audio — and steers the default
 prompt toward those languages; ignored when you pass a custom `prompt`.
-Supported: en, es, de, fr, it, pt, tr, nl, sv, no, da, fi, hi, vi, ar, he, ja, ur, zh.
+Supported: en, en_au, en_uk, es, de, fr, it, pt, tr, nl, sv, no, da, fi, hi, vi, ar, he,
+ja, ur, zh, ko, ca, gl, ru, ro, et, fa, yue, af, mr, zu, xh, nn.
 
 **Word timestamps** are opt-in. By default words carry `text` and `confidence` only —
 `start`/`end` are `None`. `timestamps=True` computes accurate per-word timings for a
