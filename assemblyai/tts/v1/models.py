@@ -154,17 +154,28 @@ class TTSConfig(BaseModel):
     `voice_not_found`."""
 
     model_id: Optional[str] = None
-    """The model to run the request on, such as `assemblyai-tts-1`. Defaults to
-    the region's default model of the request's language. A cloned voice must
-    be paired with it."""
+    """The model to run the request on: `assemblyai-tts-1` (6 languages) or
+    `assemblyai-tts-1-1` (25 languages). Defaults to the region's default
+    model of the request's language: `assemblyai-tts-1` for the six languages
+    both models speak, `assemblyai-tts-1-1` for the other nineteen. A cloned
+    voice must be paired with it."""
 
     language: Optional[str] = None
-    """The language, by its English name: `english`, `spanish`, `german`,
-    `french`, `italian` or `portuguese`. Case-insensitive. Defaults to the
-    voice's own language. The eleven built-in voices (`aai-jane`, `aai-alba`,
-    `aai-anna`, `aai-charles`, `aai-eve`, `aai-george`, `aai-jean`,
-    `aai-mary`, `aai-michael`, `aai-paul`, `aai-vera`) speak all six; another
-    voice speaks a language other than its own only where its model can."""
+    """The language, by its English name, such as `english` or `japanese`.
+    Case-insensitive. Defaults to the voice's own language.
+    `assemblyai-tts-1` speaks `english`, `spanish`, `german`, `french`,
+    `italian` and `portuguese`. `assemblyai-tts-1-1` speaks those six and
+    `japanese`, `vietnamese`, `chinese`, `swedish`, `dutch`, `russian`,
+    `danish`, `hindi`, `arabic`, `norwegian`, `romanian`, `finnish`,
+    `korean`, `urdu`, `catalan`, `hebrew`, `turkish`, `cantonese` and
+    `afrikaans`. Each model speaks a voice in any of its languages, usually
+    best in the voice's own. The library voices of the first six languages,
+    the eleven built-in voices (`aai-jane`, `aai-alba`, `aai-anna`,
+    `aai-charles`, `aai-eve`, `aai-george`, `aai-jean`, `aai-mary`,
+    `aai-michael`, `aai-paul`, `aai-vera`) included, work on both models. A
+    library voice of the other nineteen works only on `assemblyai-tts-1-1`:
+    to speak one in one of the first six languages, also set `model_id` to
+    `assemblyai-tts-1-1`."""
 
     sample_rate: Optional[int] = None
     "Output sample rate in Hz: 8000, 16000, 22050, 24000 (the default), 44100 or 48000."
@@ -223,7 +234,7 @@ class TTSResponseInfo(BaseModel):
     "The region that served the request, such as `us-east-1`."
 
     model: Optional[str] = None
-    "The model that spoke, such as `assemblyai-tts-1`."
+    "The model that spoke, such as `assemblyai-tts-1` or `assemblyai-tts-1-1`."
 
     voice_id: Optional[str] = None
     """The voice that spoke: the request's `voice_id`, or the default voice's
