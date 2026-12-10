@@ -33,6 +33,9 @@ async def create_transcript(
     client: httpx.AsyncClient,
     request: types.TranscriptRequest,
 ) -> types.TranscriptResponse:
+    # Deliberately not retried, here and in the sync twin: creating a
+    # transcript is not idempotent, so a retry after a 5xx whose response was
+    # lost would start a second billable job. Only the poll GET retries.
     response = await client.post(
         ENDPOINT_TRANSCRIPT,
         json=request.dict(
@@ -91,6 +94,8 @@ async def upload_file(
     Returns: The URL of the uploaded audio file.
     """
 
+    # Deliberately not retried, like the sync twin: uploading again would store
+    # the audio twice. Only the transcript poll GET retries.
     response = await client.post(
         ENDPOINT_UPLOAD,
         content=audio_file,
