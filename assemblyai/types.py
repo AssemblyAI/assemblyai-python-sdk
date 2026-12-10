@@ -49,7 +49,23 @@ class AssemblyAIError(Exception):
 class TranscriptError(AssemblyAIError):
     """
     Error class when a transcription fails
+
+    Carries the `transcript_id` of the job it came from when the SDK knows it,
+    so a transcript that outlived the call that raised can be picked back up
+    with `Transcript.get_by_id`. `retry_after` (seconds) is the server's
+    `Retry-After` delay when it sent one.
     """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: Optional[int] = None,
+        transcript_id: Optional[str] = None,
+        retry_after: Optional[float] = None,
+    ):
+        super().__init__(message, status_code)
+        self.transcript_id = transcript_id
+        self.retry_after = retry_after
 
 
 class RedactedAudioIncompleteError(AssemblyAIError):
@@ -176,6 +192,15 @@ class Settings(BaseSettings):
 
     polling_interval: float = Field(default=3.0, gt=0.0)
     "The default polling interval for long-running requests (e.g. polling the `Transcript`'s status)"
+
+    poll_max_consecutive_errors: int = Field(default=5, ge=0)
+    """How many poll requests in a row may fail with a transient error (an httpx transport error, or a 408/429/500/502/503/504) before `wait_for_completion` gives up and raises. The counter resets on any successful poll, and each retry's delay starts at `polling_interval` and is multiplied by `poll_retry_backoff_base` per consecutive failure, honoring a `Retry-After` header when the server sends one. `0` disables retries: the first failed poll raises, as it did before retries existed."""
+
+    poll_retry_backoff_base: float = Field(default=2.0, ge=1.0)
+    "The factor a poll retry's delay is multiplied by after each consecutive failure: the first retry waits `polling_interval`, the second `polling_interval * base`, and so on, up to `poll_retry_backoff_cap`."
+
+    poll_retry_backoff_cap: float = Field(default=60.0, ge=0.0)
+    "The longest a single poll retry waits, in seconds. It also clamps a server `Retry-After` delay, so a large one cannot stall the poll past it."
 
     if pydantic_v2:
         model_config = SettingsConfigDict(env_prefix="assemblyai_")
