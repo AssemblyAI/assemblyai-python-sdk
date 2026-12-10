@@ -595,12 +595,15 @@ def test_transcribe_group_urls_fails_during_polling(httpx_mock: HTTPXMock):
         json=mock_succeeds_response,
     )
 
-    httpx_mock.add_response(
-        url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{mock_processing_response_2['id']}",
-        status_code=httpx.codes.INTERNAL_SERVER_ERROR,
-        method="GET",
-        json=failed_json,
-    )
+    # The poller retries a 500 up to `settings.poll_max_consecutive_errors`
+    # times (5 by default) before giving up, so mock the whole run of failures.
+    for _ in range(6):
+        httpx_mock.add_response(
+            url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{mock_processing_response_2['id']}",
+            status_code=httpx.codes.INTERNAL_SERVER_ERROR,
+            method="GET",
+            json=failed_json,
+        )
 
     # mimic the usage of the SDK
     transcriber = aai.Transcriber()
