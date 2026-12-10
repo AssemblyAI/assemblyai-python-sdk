@@ -2106,6 +2106,17 @@ aai.settings.http_timeout = 60.0
 # The polling interval in seconds for long-running requests, default is 3.0
 aai.settings.polling_interval = 10.0
 
+# How many polls in a row may fail with a transient error (a transport error,
+# or a 408/429/500/502/503/504) before wait_for_completion() gives up, default
+# is 5. The count resets on any successful poll. 0 disables retries.
+aai.settings.poll_max_consecutive_errors = 5
+
+# The retry backoff: the delay grows from polling_interval by this factor per
+# consecutive failure (2.0), and no single retry waits longer than the cap (60s).
+# A server Retry-After header is honored, clamped to the cap.
+aai.settings.poll_retry_backoff_base = 2.0
+aai.settings.poll_retry_backoff_cap = 60.0
+
 # Per-operation timeouts for the sync API: transcribe() (default 60.0) and
 # transcribe_live() (default 180.0). Like every httpx timeout these bound each
 # socket operation, not the request end to end, so the live value does not
@@ -2344,6 +2355,18 @@ aai.settings.base_url = "https://api.assemblyai.com"
 aai.settings.api_key = "YOUR_API_KEY"
 
 aai.settings.polling_interval = 1.0
+```
+
+A poll that fails with a transient error — an httpx transport error (connect failure, read timeout), or a `408`, `429`, `500`, `502`, `503` or `504` — does not abort `wait_for_completion()`. It is retried with a jittered exponential backoff that starts at `polling_interval`, honors the server's `Retry-After` header when present, and gives up after `poll_max_consecutive_errors` failures in a row (5 by default; `0` restores the old fail-fast behavior). Any other error, such as `401` or `404`, is raised immediately. When retries run out, the raised `TranscriptError` carries the `transcript_id` so the job can be picked back up with `Transcript.get_by_id`:
+
+```python
+import assemblyai as aai
+
+try:
+    transcript = aai.Transcriber().transcribe("https://assembly.ai/wildfires.mp3")
+except aai.TranscriptError as error:
+    if error.transcript_id:
+        transcript = aai.Transcript.get_by_id(error.transcript_id)
 ```
 
 ## Retrieving Existing Transcripts
