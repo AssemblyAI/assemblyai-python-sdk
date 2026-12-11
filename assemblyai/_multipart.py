@@ -58,7 +58,8 @@ class _Aborted(Exception):
     Raised inside a live session's producer when the session is aborted.
 
     Propagates out of the transport, which drops the connection, and is
-    swallowed by the session's `abort()`; it never reaches the caller.
+    swallowed by the session's `abort()` or turned into the `RuntimeError`
+    that `result()` documents; it never reaches the caller.
     """
 
 

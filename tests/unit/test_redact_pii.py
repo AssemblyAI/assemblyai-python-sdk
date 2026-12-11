@@ -1,3 +1,6 @@
+import gc
+import weakref
+
 import httpx
 import pytest
 from pytest_httpx import HTTPXMock
@@ -496,6 +499,63 @@ def test_get_pii_redacted_audio_url(httpx_mock: HTTPXMock):
     assert len(httpx_mock.get_requests()) == 4
 
     assert redacted_audio_url == REDACTED_AUDIO_URL
+
+
+def __transcript_with_redacted_audio_ready(
+    httpx_mock: HTTPXMock, client: aai.Client
+) -> aai.Transcript:
+    transcript = aai.Transcript.from_response(
+        client=client,
+        response=aai.types.TranscriptResponse(
+            **factories.generate_dict_factory(
+                TranscriptWithPIIRedactionResponseFactory
+            )()
+        ),
+    )
+    httpx_mock.add_response(
+        url=__get_redacted_audio_api_url(transcript),
+        status_code=httpx.codes.OK,
+        method="GET",
+        json={
+            "redacted_audio_url": REDACTED_AUDIO_URL,
+            "status": "redacted_audio_ready",
+        },
+    )
+
+    return transcript
+
+
+def test_get_pii_redacted_audio_url_is_requested_once_per_transcript(
+    httpx_mock: HTTPXMock,
+):
+    transcript = __transcript_with_redacted_audio_ready(
+        httpx_mock, aai.Client.get_default()
+    )
+
+    assert transcript.get_redacted_audio_url() == REDACTED_AUDIO_URL
+    assert transcript.get_redacted_audio_url() == REDACTED_AUDIO_URL
+
+    assert len(httpx_mock.get_requests()) == 1
+
+
+def test_get_pii_redacted_audio_url_does_not_keep_the_transcript_alive(
+    httpx_mock: HTTPXMock,
+):
+    # Given a transcript on its own client that has fetched its redacted audio URL
+    client = aai.Client(api_key="tenant-key")
+    transcript = __transcript_with_redacted_audio_ready(httpx_mock, client)
+    assert transcript.get_redacted_audio_url() == REDACTED_AUDIO_URL
+
+    impl_ref = weakref.ref(transcript._impl)
+    client_ref = weakref.ref(client)
+
+    # When the caller drops it
+    del transcript, client
+    gc.collect()
+
+    # Then the transcript's internals and its client are freed
+    assert impl_ref() is None
+    assert client_ref() is None
 
 
 def test_get_pii_redacted_audio_url_fails_if_redact_pii_not_enabled_for_transcript(

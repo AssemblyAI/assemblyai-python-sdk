@@ -140,8 +140,33 @@ def _forget_tts_pools_in_child() -> None:
     _TTS_POOL_HOLDERS.clear()
 
 
+# Every `Client` and `AsyncClient` that has built its main pool,
+# `http_client`, for `_forget_http_pools_in_child()`.
+_HTTP_POOL_HOLDERS: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def _forget_http_pools_in_child() -> None:
+    """
+    Runs in a child process right after `fork()`, and drops the main pool,
+    `http_client`, of every `Client` and `AsyncClient` the child inherited,
+    so the child's next request builds a pool of its own.
+
+    The main pool carries the transcript, LLM Gateway, Sync and Dictation
+    requests, and `Client.get_default()` is shared by the whole process, so
+    a single request before the fork leaves an idle connection there, kept
+    5 seconds by default or `settings.keepalive_expiry`. It is dropped for
+    the reasons, and in the way, `_forget_tts_pools_in_child()` gives. A
+    pool closed before the fork is kept, so it still refuses requests.
+    """
+
+    for holder in list(_HTTP_POOL_HOLDERS):
+        holder._forget_http_client()
+    _HTTP_POOL_HOLDERS.clear()
+
+
 if hasattr(os, "register_at_fork"):  # POSIX only
     os.register_at_fork(after_in_child=_forget_tts_pools_in_child)
+    os.register_at_fork(after_in_child=_forget_http_pools_in_child)
 
 
 _MISSING_API_KEY_ERROR = (
@@ -188,13 +213,8 @@ class Client:
             self._last_response = response
 
         self._event_hooks = {"response": [_store_response]}
-        self._http_client = httpx.Client(
-            base_url=self.settings.base_url,
-            headers=_build_headers(self._settings),
-            timeout=self.settings.http_timeout,
-            limits=_build_limits(self._settings),
-            event_hooks=self._event_hooks,
-        )
+        self._http_client_lock = threading.Lock()
+        self._http_client: Optional[httpx.Client] = self._build_http_client()
 
         # Built when a `TextToSpeech` takes this client, or on first use, so
         # a client that never speaks pays nothing for it.
@@ -232,7 +252,40 @@ class Client:
             The current HTTP client.
         """
 
-        return self._http_client
+        client = self._http_client
+        if client is None:
+            with self._http_client_lock:
+                client = self._http_client
+                if client is None:
+                    client = self._http_client = self._build_http_client()
+
+        return client
+
+    def _build_http_client(self) -> httpx.Client:
+        """
+        Builds the main pool: in `__init__`, and on first use in a forked
+        child, which drops the pool it inherited.
+        """
+
+        client = httpx.Client(
+            base_url=self.settings.base_url,
+            headers=_build_headers(self._settings),
+            timeout=self.settings.http_timeout,
+            limits=_build_limits(self._settings),
+            event_hooks=self._event_hooks,
+        )
+        _HTTP_POOL_HOLDERS.add(self)
+
+        return client
+
+    def _forget_http_client(self) -> None:
+        """Drops the main pool unclosed, unless it is closed; see `_forget_http_pools_in_child`."""
+
+        client = self._http_client
+        if client is not None and not client.is_closed:
+            self._http_client = None
+        # Another thread of the parent may have held the lock at the fork.
+        self._http_client_lock = threading.Lock()
 
     @property
     def tts_http_client(self) -> httpx.Client:
@@ -309,7 +362,7 @@ class Client:
         """
 
         try:
-            self._http_client.close()
+            self.http_client.close()
         finally:
             self._close_tts_http_client()
 
