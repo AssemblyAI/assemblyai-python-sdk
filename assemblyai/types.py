@@ -2639,6 +2639,14 @@ class TranscriptRequest(BaseTranscript):
     Transcript request schema
     """
 
+    # Forwards the fields `RawTranscriptionConfig` accepts but does not model.
+    if pydantic_v2:
+        model_config = ConfigDict(extra="allow")
+    else:
+
+        class Config:
+            extra = "allow"
+
 
 class TranscriptWarning(BaseModel):
     "A warning about the transcription."
