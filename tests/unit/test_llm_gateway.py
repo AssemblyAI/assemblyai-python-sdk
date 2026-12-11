@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 from pytest_httpx import HTTPXMock, IteratorStream
@@ -395,6 +397,56 @@ def test_chat_completions_stream_raises_on_setup_error(httpx_mock: HTTPXMock):
                 stream=True,
             )
         )
+
+
+def _hello_event() -> bytes:
+    chunk = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "claude-sonnet-5",
+        "choices": [{"index": 0, "delta": {"content": "Hello"}, "finish_reason": None}],
+    }
+    return f"data: {json.dumps(chunk)}\n\n".encode()
+
+
+def _cut_after(*pieces: bytes):
+    """A response body that delivers `pieces`, then loses its connection."""
+    yield from pieces
+    raise httpx.RemoteProtocolError(
+        "peer closed connection without sending complete message body"
+    )
+
+
+def test_chat_completions_stream_raises_llm_gateway_error_when_cut(
+    httpx_mock: HTTPXMock,
+):
+    # Given a stream whose connection drops after the first chunk
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        stream=IteratorStream(_cut_after(_hello_event())),
+        headers={"content-type": "text/event-stream"},
+    )
+    stream = aai.LLMGateway().chat.completions.create(
+        model="claude-sonnet-5",
+        messages=[{"role": "user", "content": "Hi"}],
+        stream=True,
+    )
+
+    # When consuming it
+    received = []
+    with pytest.raises(aai.LLMGatewayError) as exc:
+        for chunk in stream:
+            received.append(chunk.choices[0].delta.content)
+
+    # Then the chunks before the cut arrive, and the cut raises the SDK's
+    # error rather than a raw httpx one, keeping the transport error as cause
+    assert received == ["Hello"]
+    assert "cut" in str(exc.value)
+    assert exc.value.status_code == 200
+    assert isinstance(exc.value.__cause__, httpx.RemoteProtocolError)
 
 
 _UNDERSTANDING_RESPONSE = {

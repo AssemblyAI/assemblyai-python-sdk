@@ -7,6 +7,7 @@ from typing import Optional
 from urllib.parse import urlencode
 
 import pytest
+from pytest_httpx import HTTPXMock
 from pytest_mock import MockFixture
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.frames import Close
@@ -752,6 +753,27 @@ def test_api_host_defaults_to_wss_when_scheme_missing(mocker: MockFixture):
     client.connect(params)
 
     assert actual_url.startswith("wss://api.example.com/v3/ws?")
+
+
+@pytest.mark.parametrize(
+    "api_host, expected_url",
+    [
+        ("api.example.com", "https://api.example.com/v3/token?expires_in_seconds=60"),
+        (
+            "wss://api.example.com",
+            "https://api.example.com/v3/token?expires_in_seconds=60",
+        ),
+        ("ws://127.0.0.1:8080", "http://127.0.0.1:8080/v3/token?expires_in_seconds=60"),
+    ],
+)
+def test_create_temporary_token_derives_http_scheme_from_api_host(
+    httpx_mock: HTTPXMock, api_host: str, expected_url: str
+):
+    httpx_mock.add_response(json={"token": "tmp-tok"})
+    client = StreamingClient(StreamingClientOptions(api_key="test", api_host=api_host))
+
+    assert client.create_temporary_token(expires_in_seconds=60) == "tmp-tok"
+    assert str(httpx_mock.get_request().url) == expected_url
 
 
 def test_deprecated_min_turn_silence_is_normalized(mocker: MockFixture):
@@ -1870,6 +1892,44 @@ def test_handler_exception_does_not_block_shutdown(mocker: MockFixture):
     client.disconnect(terminate=True)
 
 
+@pytest.mark.parametrize(
+    "code, reason, expected_message, expected_reason",
+    [
+        (
+            3006,
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Input validation error: Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+        ),
+        (3006, "", "Input validation error", None),
+        (1008, "Invalid API key", "Invalid API key", "Invalid API key"),
+    ],
+)
+def test_close_error_keeps_the_server_close_reason(
+    mocker: MockFixture, code, reason, expected_message, expected_reason
+):
+    close_exc = ConnectionClosed(rcvd=Close(code, reason), sent=None)
+    fake_ws = _FakeWebSocket(recv_script=[close_exc], send_raises=close_exc)
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect",
+        return_value=fake_ws,
+    )
+    received = []
+
+    client = StreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    client.on(StreamingEvents.Error, lambda _client, err: received.append(err))
+    _connect_and_wait(client, _default_params())
+
+    assert len(received) == 1
+    assert str(received[0]) == expected_message
+    assert received[0].code == code
+    assert received[0].reason == expected_reason
+
+    client.disconnect()
+
+
 def test_invalid_status_401_during_connect(mocker: MockFixture):
     # Given: websocket_connect raises InvalidStatus carrying an HTTP 401 response
     response = SimpleNamespace(status_code=401)
@@ -2026,6 +2086,76 @@ def test_write_thread_close_is_drained_by_read_thread(mocker: MockFixture):
         f"expected exactly 1 error from drained pending close, got: {received}"
     )
     assert received[0].code == 1011
+
+    client.disconnect()
+
+
+def _turn_json(order: int, text: str) -> str:
+    return json.dumps(
+        {
+            "type": "Turn",
+            "turn_order": order,
+            "turn_is_formatted": True,
+            "end_of_turn": True,
+            "transcript": text,
+            "end_of_turn_confidence": 0.9,
+            "words": [],
+        }
+    )
+
+
+def test_final_turn_and_error_frame_survive_a_write_side_close(mocker: MockFixture):
+    # Given: the server sends Turn 0, Turn 1, an Error frame and its close, and
+    # the write thread sees the close while the Turn 0 handler is still running
+    close_exc = ConnectionClosed(
+        rcvd=Close(1011, "See Error message for details"), sent=None
+    )
+    error_json = json.dumps(
+        {
+            "type": "Error",
+            "error_code": 1011,
+            "error": "Transcription worker lost; please reconnect",
+        }
+    )
+    fake_ws = _FakeWebSocket(
+        recv_script=[
+            _turn_json(0, "first turn"),
+            _turn_json(1, "second turn"),
+            error_json,
+            close_exc,
+        ],
+        send_raises=close_exc,
+    )
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect",
+        return_value=fake_ws,
+    )
+    events = []
+    client = StreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+
+    def on_turn(_client, turn):
+        events.append(f"Turn {turn.turn_order}")
+        if turn.turn_order == 0:
+            client._write_thread.join(timeout=2.0)
+
+    client.on(StreamingEvents.Turn, on_turn)
+    client.on(
+        StreamingEvents.Error, lambda _client, e: events.append(f"Error {e.code}: {e}")
+    )
+
+    # When: the client connects with audio queued for the write thread
+    _connect_and_wait(client, _default_params(), seed_chunks=[bytes(320)])
+
+    # Then: the final Turn is delivered and on_error carries the Error frame's
+    # message rather than the close reason
+    assert not client._write_thread.is_alive()
+    assert events == [
+        "Turn 0",
+        "Turn 1",
+        "Error 1011: Transcription worker lost; please reconnect",
+    ]
 
     client.disconnect()
 

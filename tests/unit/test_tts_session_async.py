@@ -167,7 +167,7 @@ async def server(mocker):
     # the loop that exists when it is created.
     fake = _FakeAsyncServer()
 
-    async def connect(uri, additional_headers):
+    async def connect(uri, additional_headers, **_kwargs):
         connect.uri = uri
         connect.headers = additional_headers
         return fake
@@ -222,7 +222,7 @@ async def test_an_error_before_begin_raises_from_async_with(mocker):
         }
     )
 
-    async def connect(uri, additional_headers):
+    async def connect(uri, additional_headers, **_kwargs):
         return fake
 
     mocker.patch(
@@ -242,7 +242,7 @@ async def test_an_error_before_begin_raises_from_async_with(mocker):
 async def test_a_failed_handshake_keeps_its_status_and_says_if_retryable(
     mocker, failure, status, retryable
 ):
-    async def connect(uri, additional_headers):
+    async def connect(uri, additional_headers, **_kwargs):
         raise failure
 
     mocker.patch(
@@ -404,6 +404,27 @@ async def test_a_send_on_a_bare_close_raises_a_tts_error(server):
     assert exc_info.value.body["close_code"] == 1012
 
 
+@pytest.mark.parametrize(
+    "code, error",
+    [
+        pytest.param(3010, _INPUT_RATE_EXCEEDED, id="error-frame"),
+        pytest.param(1012, None, id="bare-close"),
+    ],
+)
+async def test_a_send_error_caught_inside_async_with_is_not_raised_twice(
+    server, code, error
+):
+    seen = []
+    async with aai.AsyncTTSSession() as session:
+        server.close_on_next_send(code, error)
+        try:
+            await session.generate("Too much, too fast.")
+        except aai.TTSError as err:
+            seen.append(err)
+    assert len(seen) == 1
+    assert seen[0] is session.error
+
+
 async def test_a_cancel_drops_every_pipelined_request(server):
     server.answer_flush = False
     async with aai.AsyncTTSSession() as session:
@@ -444,7 +465,7 @@ async def test_an_overflow_drops_audio_but_never_the_end_of_a_request(
 async def test_a_session_object_can_be_reused(mocker):
     fakes = [_FakeAsyncServer(), _FakeAsyncServer()]
 
-    async def connect(uri, additional_headers):
+    async def connect(uri, additional_headers, **_kwargs):
         return fakes.pop(0)
 
     mocker.patch(
@@ -461,7 +482,7 @@ async def test_a_cancelled_connect_leaves_nothing_open(mocker):
     slow = _FakeAsyncServer(begin=None)  # Begin never comes
     fakes = [slow, _FakeAsyncServer()]
 
-    async def connect(uri, additional_headers):
+    async def connect(uri, additional_headers, **_kwargs):
         return fakes.pop(0)
 
     mocker.patch(
@@ -518,7 +539,7 @@ async def test_a_cancelled_close_propagates_the_cancellation(server):
 def _connect_to(mocker, *fakes: "_FakeAsyncServer") -> None:
     queued = list(fakes)
 
-    async def connect(uri, additional_headers):
+    async def connect(uri, additional_headers, **_kwargs):
         return queued.pop(0)
 
     mocker.patch(
@@ -621,6 +642,12 @@ async def test_http_only_options_are_refused_when_the_session_is_built(config):
         aai.AsyncTTSSession(config=config)
 
 
+@pytest.mark.parametrize("encoding", ["mp3", aai.TTSEncoding.mp3], ids=["str", "enum"])
+async def test_mp3_is_refused_when_the_session_is_built(encoding):
+    with pytest.raises(ValueError, match="mp3"):
+        aai.AsyncTTSSession(config=aai.TTSConfig(encoding=encoding))
+
+
 async def test_a_raw_container_is_what_a_session_streams(server):
     async with aai.AsyncTTSSession(config=aai.TTSConfig(container="raw")):
         pass
@@ -668,7 +695,7 @@ async def test_a_stale_audio_iterator_ends_when_the_session_reconnects(mocker):
     first, second = _FakeAsyncServer(answer_flush=False), _FakeAsyncServer()
     servers = [first, second]
 
-    async def connect(uri, additional_headers):
+    async def connect(uri, additional_headers, **_kwargs):
         return servers.pop(0)
 
     mocker.patch(
@@ -754,3 +781,19 @@ async def test_a_session_over_ws_passes_no_tls_context(mocker, monkeypatch):
     [(uri, kwargs)] = calls
     assert uri.startswith("ws://localhost:8080/v1/ws?")
     assert "ssl" not in kwargs
+
+
+async def test_a_connect_timeout_above_the_websockets_default_reaches_websockets(
+    mocker,
+):
+    # Given: websockets' connect recorded
+    calls = _record_websockets_connect(mocker)
+
+    # When: a session with a connect_timeout above websockets' 10 s default
+    # open_timeout connects
+    async with aai.AsyncTTSSession(connect_timeout=20.0):
+        pass
+
+    # Then: websockets bounds the handshake by connect_timeout, not its default
+    [(_, kwargs)] = calls
+    assert kwargs["open_timeout"] == 20.0

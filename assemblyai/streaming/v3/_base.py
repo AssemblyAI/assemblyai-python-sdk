@@ -199,6 +199,14 @@ def _build_uri(host: str, params: RealTimeParameters) -> str:
     return f"wss://{host}/v3/ws?{params_encoded}"
 
 
+def _build_http_base_url(host: str) -> str:
+    if host.startswith("ws://"):
+        return "http://" + host[len("ws://") :]
+    if host.startswith("wss://"):
+        return "https://" + host[len("wss://") :]
+    return "https://" + host
+
+
 def _build_headers(options: RealTimeTranscriberOptions) -> Dict[str, Optional[str]]:
     # Matches the pre-refactor sync behavior: ``Authorization`` is left as the
     # raw value (may be ``None`` when neither ``token`` nor ``api_key`` is set,
@@ -445,9 +453,12 @@ class _BaseStreamingClient:
         if isinstance(error, websockets.exceptions.ConnectionClosed):
             if error.code == 1000:
                 return None
+            reason = error.reason or None
             if error.code is not None and error.code in RealTimeErrorCodes:
                 message = RealTimeErrorCodes[error.code]
+                if reason and reason != message:
+                    message = f"{message}: {reason}"
             else:
-                message = error.reason or f"Connection closed (code={error.code})"
-            return RealTimeError(message=message, code=error.code)
+                message = reason or f"Connection closed (code={error.code})"
+            return RealTimeError(message=message, code=error.code, reason=reason)
         return RealTimeError(message=f"Connection failed: {error}")
