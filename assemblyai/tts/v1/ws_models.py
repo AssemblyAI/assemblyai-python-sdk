@@ -107,7 +107,12 @@ class TTSFlushDoneEvent(BaseModel):
 
 class TTSWord(BaseModel):
     word: str
-    "One whitespace-delimited token of the request's text, verbatim."
+    """One unit of the request's text, verbatim, punctuation attached: a
+    whitespace-delimited token, except in `japanese`, `chinese` and
+    `cantonese`, where each Han, hiragana or katakana character is a unit of
+    its own and a run of other letters or digits stays whole (`我用iPhone15`
+    gives `我`, `用`, `iPhone15`). In every language the words joined give
+    the text without its whitespace."""
     start: int
     """Milliseconds on the session's whole audio timeline, not the request's:
     subtract the event's `audio_start_ms` for a time within the request."""
@@ -123,6 +128,8 @@ class TTSWordBoundariesEvent(BaseModel):
     iteration has ended, and possibly after the next request's first audio;
     match it by `flush_id`. `start` and `end` count from the start of the
     session's audio; `start - audio_start_ms` is the time within the request.
+    In Japanese, Chinese and Cantonese a long request often gets no timings:
+    flush every sentence or two to keep them.
     """
 
     flush_id: int

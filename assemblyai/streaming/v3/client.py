@@ -17,6 +17,7 @@ from ._base import (
     _as_bytes_chunk,
     _BaseStreamingClient,
     _build_headers,
+    _build_http_base_url,
     _build_uri,
     _dump_model,
     _dump_model_json,
@@ -295,19 +296,19 @@ class RealTimeTranscriber(_BaseStreamingClient):
             if not self._websocket:
                 raise ValueError("Not connected to the WebSocket server")
 
-            # Drain a write-thread close before honoring stop, so a stop set by
-            # the write thread doesn't cause us to exit silently with an
-            # unreported close.
-            if self._pending_close_error is not None:
-                pending, self._pending_close_error = self._pending_close_error, None
-                self._report_connection_closed(pending)
-                return
-            if self._stop_event.is_set():
+            # After a write-thread close, keep reading past stop: recv() still
+            # returns the frames received before the close (a final Turn, the
+            # server's Error) and then raises the close itself.
+            if self._stop_event.is_set() and self._pending_close_error is None:
                 return
 
             try:
                 message_data = self._websocket.recv(timeout=1)
             except TimeoutError:
+                if self._pending_close_error is not None:
+                    pending, self._pending_close_error = self._pending_close_error, None
+                    self._report_connection_closed(pending)
+                    return
                 continue
             except websockets.exceptions.ConnectionClosed as exc:
                 self._report_connection_closed(exc)
@@ -439,7 +440,7 @@ class _HTTPClient:
             headers["Authorization"] = api_key
 
         self._http_client = httpx.Client(
-            base_url="https://" + api_host,
+            base_url=_build_http_base_url(api_host),
             headers=headers,
         )
 
