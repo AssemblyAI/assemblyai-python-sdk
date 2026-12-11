@@ -553,7 +553,8 @@ stream = gateway.chat.completions.create(
     stream=True,
 )
 for chunk in stream:
-    if chunk.choices[0].delta.content:
+    # The final usage chunk can arrive with an empty `choices` list
+    if chunk.choices and chunk.choices[0].delta.content:
         print(chunk.choices[0].delta.content, end="")
 ```
 Chunk parsing is verified for OpenAI-routed models only. Chunks can carry tool-call fragments
@@ -644,7 +645,8 @@ async def main():
             stream=True,
         )
         async for chunk in stream:
-            print(chunk.choices[0].delta.content or "", end="")
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
 
 asyncio.run(main())
 ```
