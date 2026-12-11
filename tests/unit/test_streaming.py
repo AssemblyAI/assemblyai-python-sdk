@@ -1093,6 +1093,57 @@ def test_build_uri_omits_unset_revision_interval():
     assert "speaker_labels_revision_interval_ms" not in uri
 
 
+def test_build_uri_with_resumable():
+    # Given: a speaker_labels session whose speaker state should be kept
+    params = StreamingParameters(
+        sample_rate=16000,
+        speech_model=SpeechModel.universal_streaming_english,
+        speaker_labels=True,
+        resumable=True,
+    )
+
+    # When: the connection URI is built
+    uri = _build_uri("api.example.com", params)
+
+    # Then: resumable is sent and resume_id is not
+    assert "resumable=True" in uri
+    assert "resume_id" not in uri
+
+
+def test_build_uri_with_resume_id():
+    # Given: a session resuming an earlier one
+    session_id = "4f1c2b8e-6a3d-4e7f-9b0a-1c2d3e4f5a6b"
+    params = StreamingParameters(
+        sample_rate=16000,
+        speech_model=SpeechModel.universal_streaming_english,
+        speaker_labels=True,
+        resume_id=session_id,
+    )
+
+    # When: the connection URI is built
+    uri = _build_uri("api.example.com", params)
+
+    # Then: the id is sent verbatim
+    assert f"resume_id={session_id}" in uri
+    assert "resumable" not in uri
+
+
+def test_build_uri_omits_unset_resume_params():
+    # Given: speaker_labels without resumable or resume_id
+    params = StreamingParameters(
+        sample_rate=16000,
+        speech_model=SpeechModel.universal_streaming_english,
+        speaker_labels=True,
+    )
+
+    # When: the connection URI is built
+    uri = _build_uri("api.example.com", params)
+
+    # Then: neither param is sent
+    assert "resumable" not in uri
+    assert "resume_id" not in uri
+
+
 def test_negative_revision_interval_is_rejected():
     # Given/When: a negative cadence, which the server also rejects at connect
     # Then: the SDK refuses it before a connection is attempted
@@ -1689,6 +1740,23 @@ def test_begin_event_without_configuration():
     assert event.configuration is None
 
 
+@pytest.mark.parametrize("resumed", [True, False])
+def test_begin_event_parses_resumed(resumed: bool):
+    # Given: a Begin message for a session opened with resume_id
+    event = BeginEvent(id="abc", expires_at=1781207829, resumed=resumed)
+
+    # Then: resumed is exposed
+    assert event.resumed is resumed
+
+
+def test_begin_event_without_resumed():
+    # Given: a Begin message for a session opened without resume_id
+    event = BeginEvent(id="abc", expires_at=1781207829)
+
+    # Then: resumed defaults to None
+    assert event.resumed is None
+
+
 def test_begin_event_tolerates_unknown_mode_and_null_fields():
     # Given: a Begin message with a mode value the SDK doesn't know yet and a
     # null mode variant (non-u3-pro models send mode: null)
@@ -1840,9 +1908,9 @@ def test_error_event_then_close_fires_only_once(
     # local websocket has been closed (by _report_server_error). Whether the
     # trailing close-frame race produces an additional "Connection closed"
     # log depends on scheduling, but dedup ensures no second on_error fires.
-    assert len(received) == 1, (
-        f"expected exactly 1 error, got {len(received)}: {received}"
-    )
+    assert (
+        len(received) == 1
+    ), f"expected exactly 1 error, got {len(received)}: {received}"
     assert str(received[0]) == "Invalid API key"
     assert received[0].code == 4001
     assert fake_ws.close_call_count >= 1
@@ -1854,9 +1922,9 @@ def test_error_event_then_close_fires_only_once(
         for rec in caplog.records
         if "Streaming error" in rec.message and "4001" in rec.message
     ]
-    assert len(error_logs) == 1, (
-        f"expected exactly 1 Streaming-error log, got {len(error_logs)}"
-    )
+    assert (
+        len(error_logs) == 1
+    ), f"expected exactly 1 Streaming-error log, got {len(error_logs)}"
     assert error_logs[0].levelno == logging.ERROR
 
     client.disconnect(terminate=True)
@@ -2023,9 +2091,9 @@ def test_report_connection_closed_suppresses_dispatch_when_server_error_flag_set
     client._report_connection_closed(close_exc)
 
     # Then: no on_error dispatch (close was logged but the duplicate suppressed)
-    assert received == [], (
-        f"close path dispatched despite server error already reported: {received}"
-    )
+    assert (
+        received == []
+    ), f"close path dispatched despite server error already reported: {received}"
 
 
 def test_disconnect_terminate_sends_terminate_after_stop_set(mocker: MockFixture):
@@ -2048,9 +2116,9 @@ def test_disconnect_terminate_sends_terminate_after_stop_set(mocker: MockFixture
     client._write_message()
 
     # Then: TerminateSession was sent despite stop being set; loop exited cleanly.
-    assert fake_ws.send_call_count == 1, (
-        f"expected exactly 1 send (the TerminateSession), got {fake_ws.send_call_count}"
-    )
+    assert (
+        fake_ws.send_call_count == 1
+    ), f"expected exactly 1 send (the TerminateSession), got {fake_ws.send_call_count}"
     assert len(fake_ws.sent) == 1
     assert '"Terminate"' in fake_ws.sent[0]
 
@@ -2080,9 +2148,9 @@ def test_write_thread_close_is_drained_by_read_thread(mocker: MockFixture):
 
     # Then: the read thread drained the pending close and dispatched once.
     assert fake_ws.send_call_count >= 1, "write thread never reached send()"
-    assert len(received) == 1, (
-        f"expected exactly 1 error from drained pending close, got: {received}"
-    )
+    assert (
+        len(received) == 1
+    ), f"expected exactly 1 error from drained pending close, got: {received}"
     assert received[0].code == 1011
 
     client.disconnect()
@@ -2848,7 +2916,7 @@ def test_client_stream_accepts_bytes_like_buffer(mocker: MockFixture, wrap):
     client.stream(wrap(b"\x01\x02\x03"))
 
     queued = client._write_queue.get(timeout=1)
-    assert type(queued) is bytes
+    assert type(queued) is bytes  # noqa: E721
     assert queued == b"\x01\x02\x03"
     assert client._write_queue.empty()
 
@@ -2866,7 +2934,7 @@ def test_client_stream_accepts_iterable_of_bytes_like_chunks(mocker: MockFixture
 
     queued = [client._write_queue.get(timeout=1) for _ in range(2)]
     assert queued == [b"ab", b"cd"]
-    assert all(type(chunk) is bytes for chunk in queued)
+    assert all(type(chunk) is bytes for chunk in queued)  # noqa: E721
 
 
 @pytest.mark.parametrize(

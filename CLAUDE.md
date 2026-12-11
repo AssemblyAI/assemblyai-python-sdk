@@ -341,7 +341,7 @@ The former `Streaming*` names (`StreamingClient`, `AsyncStreamingClient`, `Strea
 **Handler contract — important**: every handler is called as `handler(client, event)`. Two positional args. Plain functions and `async def` functions both work for the async client; async handlers are awaited inline on the read task, so don't block — use `asyncio.create_task(...)` if you need to fan out work. Exceptions inside handlers are logged and swallowed.
 
 **Event payloads** (what the second arg to each handler is):
-- `Begin` → `BeginEvent(id: str, expires_at: datetime)`
+- `Begin` → `BeginEvent(id: str, expires_at: datetime, resumed: bool | None)` — `resumed` is present only when the session was opened with `resume_id`. To keep speaker labels across reconnects, connect with `speaker_labels=True, resumable=True`, keep `Begin.id`, and reconnect with `speaker_labels=True, resume_id=<id>`; when `resumed` is false a `Warning` (code 4002) says why and labels start fresh.
 - `Turn` → `TurnEvent(transcript: str, end_of_turn: bool, turn_is_formatted: bool, end_of_turn_confidence: float, words: list[Word], language_code: str | None, language_confidence: float | None, turn_order: int)`
 - `Termination` → `TerminationEvent(audio_duration_seconds: int | None, session_duration_seconds: int | None)`
 - `SpeechStarted` → `SpeechStartedEvent(timestamp: int)` (ms)
