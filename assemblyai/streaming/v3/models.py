@@ -35,6 +35,7 @@ class Word(BaseModel):
     text: str
     word_is_final: bool
     speaker: Optional[str] = None
+    speaker_confidence: Optional[float] = None
 
 
 class TurnEvent(BaseModel):
@@ -48,6 +49,7 @@ class TurnEvent(BaseModel):
     language_code: Optional[str] = None
     language_confidence: Optional[float] = None
     speaker_label: Optional[str] = None
+    speaker_confidence: Optional[float] = None
 
 
 class SessionConfiguration(BaseModel):
@@ -496,9 +498,16 @@ StreamingClientOptions = RealTimeTranscriberOptions
 
 
 class RealTimeError(Exception):
-    def __init__(self, message: str, code: Optional[int] = None):
+    def __init__(
+        self,
+        message: str,
+        code: Optional[int] = None,
+        reason: Optional[str] = None,
+    ):
         super().__init__(message)
         self.code = code
+        # The reason string from the server's close frame, if it sent one.
+        self.reason = reason
 
 
 # Alias: the former name for `RealTimeError`, bound to the same object.

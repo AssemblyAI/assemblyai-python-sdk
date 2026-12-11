@@ -32,6 +32,7 @@ class _TranscriptImpl:
         self.transcript_id = transcript_id
 
         self.transcript: Optional[types.TranscriptResponse] = None
+        self._redacted_audio_url: Optional[str] = None
 
     @property
     def config(self) -> types.TranscriptionConfig:
@@ -105,14 +106,14 @@ class _TranscriptImpl:
         *,
         chars_per_caption: Optional[int],
     ) -> str:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot export subtitles. The internal Transcript object is None."
+                "Cannot export subtitles. The internal transcript ID is None."
             )
 
         return api.export_subtitles_srt(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
             chars_per_caption=chars_per_caption,
         )
 
@@ -121,14 +122,14 @@ class _TranscriptImpl:
         *,
         chars_per_caption: Optional[int],
     ) -> str:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot export subtitles. The internal Transcript object is None."
+                "Cannot export subtitles. The internal transcript ID is None."
             )
 
         return api.export_subtitles_vtt(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
             chars_per_caption=chars_per_caption,
         )
 
@@ -137,46 +138,45 @@ class _TranscriptImpl:
         *,
         words: List[str],
     ) -> List[types.WordSearchMatch]:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot perform word search. The internal Transcript object is None."
+                "Cannot perform word search. The internal transcript ID is None."
             )
 
         response = api.word_search(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
             words=words,
         )
 
         return response.matches
 
     def get_sentences(self) -> List[types.Sentence]:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot get sentences. The internal Transcript object is None."
+                "Cannot get sentences. The internal transcript ID is None."
             )
 
         response = api.get_sentences(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
         )
 
         return response.sentences
 
     def get_paragraphs(self) -> List[types.Paragraph]:
-        if not self.transcript or not self.transcript.id:
+        if not self.transcript_id:
             raise ValueError(
-                "Cannot get paragraphs. The internal Transcript object is None."
+                "Cannot get paragraphs. The internal transcript ID is None."
             )
 
         response = api.get_paragraphs(
             client=self._client.http_client,
-            transcript_id=self.transcript.id,
+            transcript_id=self.transcript_id,
         )
 
         return response.paragraphs
 
-    @functools.lru_cache
     def get_redacted_audio_url(self) -> str:
         """
         Retrieve the URL for the PII-redacted audio file, if `redact_pii_audio` was enabled on the `TranscriptionConfig`.
@@ -184,6 +184,9 @@ class _TranscriptImpl:
 
         Returns: The URL of the redacted audio file.
         """
+        if self._redacted_audio_url is not None:
+            return self._redacted_audio_url
+
         if not self.config.redact_pii or not self.config.redact_pii_audio:
             raise ValueError(
                 "Redacted audio is only available when `redact_pii` and `redact_pii_audio` are set to `True`."
@@ -196,12 +199,17 @@ class _TranscriptImpl:
 
         while True:
             try:
-                return api.get_redacted_audio(
+                response = api.get_redacted_audio(
                     client=self._client.http_client,
                     transcript_id=self.transcript_id,
-                ).redacted_audio_url
+                )
             except types.RedactedAudioIncompleteError:
                 time.sleep(self._client.settings.polling_interval)
+                continue
+
+            self._redacted_audio_url = response.redacted_audio_url
+
+            return self._redacted_audio_url
 
     def save_redacted_audio(self, filepath: str):
         """
@@ -246,7 +254,6 @@ class Transcript(_BaseTranscript):
             client=self._client,
             transcript_id=transcript_id,
         )
-        self._executor = concurrent.futures.ThreadPoolExecutor()
 
     def wait_for_completion(self, *, poll_timeout: Optional[float] = None) -> Self:
         """
@@ -268,9 +275,15 @@ class Transcript(_BaseTranscript):
         *,
         poll_timeout: Optional[float] = None,
     ) -> concurrent.futures.Future[Self]:
-        return self._executor.submit(
+        # Shutting down without waiting still runs the submitted poll; the
+        # worker thread then exits instead of staying parked on this transcript.
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(
             functools.partial(self.wait_for_completion, poll_timeout=poll_timeout)
         )
+        executor.shutdown(wait=False)
+
+        return future
 
     @classmethod
     def from_response(
@@ -339,10 +352,10 @@ class Transcript(_BaseTranscript):
             A future that will resolve to a transcript object identified by the given id, with relevant fields/attributes cleared.
         """
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future_transcript = executor.submit(
-                _TranscriptImpl.delete_by_id, transcript_id
-            )
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future_transcript = executor.submit(_TranscriptImpl.delete_by_id, transcript_id)
+        # Leaving a `with` block would wait for the job, making this call block.
+        executor.shutdown(wait=False)
         return future_transcript
 
     @property
