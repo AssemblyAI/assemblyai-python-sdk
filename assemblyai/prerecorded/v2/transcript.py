@@ -32,6 +32,7 @@ class _TranscriptImpl:
         self.transcript_id = transcript_id
 
         self.transcript: Optional[types.TranscriptResponse] = None
+        self._redacted_audio_url: Optional[str] = None
 
     @property
     def config(self) -> types.TranscriptionConfig:
@@ -176,7 +177,6 @@ class _TranscriptImpl:
 
         return response.paragraphs
 
-    @functools.lru_cache
     def get_redacted_audio_url(self) -> str:
         """
         Retrieve the URL for the PII-redacted audio file, if `redact_pii_audio` was enabled on the `TranscriptionConfig`.
@@ -184,6 +184,9 @@ class _TranscriptImpl:
 
         Returns: The URL of the redacted audio file.
         """
+        if self._redacted_audio_url is not None:
+            return self._redacted_audio_url
+
         if not self.config.redact_pii or not self.config.redact_pii_audio:
             raise ValueError(
                 "Redacted audio is only available when `redact_pii` and `redact_pii_audio` are set to `True`."
@@ -196,12 +199,17 @@ class _TranscriptImpl:
 
         while True:
             try:
-                return api.get_redacted_audio(
+                response = api.get_redacted_audio(
                     client=self._client.http_client,
                     transcript_id=self.transcript_id,
-                ).redacted_audio_url
+                )
             except types.RedactedAudioIncompleteError:
                 time.sleep(self._client.settings.polling_interval)
+                continue
+
+            self._redacted_audio_url = response.redacted_audio_url
+
+            return self._redacted_audio_url
 
     def save_redacted_audio(self, filepath: str):
         """
