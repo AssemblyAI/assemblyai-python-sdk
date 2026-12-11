@@ -57,6 +57,9 @@ class _FakeAsyncWebSocket:
     async def send(self, data) -> None:
         self.send_call_count += 1
         if self._send_raises is not None:
+            # As with websockets, once send() has raised the close, recv()
+            # returns the frames already received and then raises it too.
+            self.push_close(self._send_raises)
             raise self._send_raises
         self.sent.append(data)
 
@@ -1607,6 +1610,74 @@ async def test_write_side_close_is_dispatched_when_read_short_circuits_on_stop(
     await client.disconnect()
 
 
+def _turn_json(order: int, text: str) -> str:
+    return json.dumps(
+        {
+            "type": "Turn",
+            "turn_order": order,
+            "turn_is_formatted": True,
+            "end_of_turn": True,
+            "transcript": text,
+            "end_of_turn_confidence": 0.9,
+            "words": [],
+        }
+    )
+
+
+async def test_final_turn_and_error_frame_survive_a_write_side_close(
+    mocker: MockFixture,
+):
+    # Given: the server sends Turn 0, Turn 1, an Error frame and its close, and
+    # the write task sees the close while the Turn 0 handler is still running
+    close_exc = ConnectionClosed(
+        rcvd=Close(1011, "See Error message for details"), sent=None
+    )
+    fake_ws = _FakeAsyncWebSocket(send_raises=close_exc)
+    _patch_connect(mocker, fake_ws)
+    events = []
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+
+    async def on_turn(_client, turn):
+        events.append(f"Turn {turn.turn_order}")
+        if turn.turn_order == 0:
+            await asyncio.wait({client._write_task}, timeout=2.0)
+
+    client.on(StreamingEvents.Turn, on_turn)
+    client.on(
+        StreamingEvents.Error, lambda _client, e: events.append(f"Error {e.code}: {e}")
+    )
+    await client.connect(_default_params())
+
+    # When: audio is queued and the server's frames arrive
+    await client.stream(bytes(320))
+    fake_ws.push_message(_turn_json(0, "first turn"))
+    fake_ws.push_message(_turn_json(1, "second turn"))
+    fake_ws.push_message(
+        json.dumps(
+            {
+                "type": "Error",
+                "error_code": 1011,
+                "error": "Transcription worker lost; please reconnect",
+            }
+        )
+    )
+    fake_ws.push_close(close_exc)
+    await _wait_for_tasks(client)
+
+    # Then: the final Turn is delivered and on_error carries the Error frame's
+    # message rather than the close reason
+    assert client._write_task.done()
+    assert events == [
+        "Turn 0",
+        "Turn 1",
+        "Error 1011: Transcription worker lost; please reconnect",
+    ]
+
+    await client.disconnect()
+
+
 _ASYNC_CONNECT_PATH = (
     "assemblyai.streaming.v3.async_client."
     "websocket_connect_async"
@@ -1758,6 +1829,48 @@ async def test_connect_does_not_retry_invalid_status(mocker: MockFixture):
     assert attempts["n"] == 1
     assert len(errors) == 1
     assert errors[0].code == 401
+
+
+async def test_an_http_rejection_from_the_installed_websockets_client_is_not_retried():
+    # Given: a local server that answers every WebSocket upgrade with HTTP 401,
+    # reached through whichever websockets client is installed (the legacy one
+    # raises InvalidStatusCode, the current one InvalidStatus)
+    attempts = []
+
+    async def reject(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        attempts.append(1)
+        writer.write(
+            b"HTTP/1.1 401 Unauthorized\r\n"
+            b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(reject, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    errors = []
+    client = AsyncStreamingClient(
+        StreamingClientOptions(
+            api_key="test",
+            api_host=f"ws://127.0.0.1:{port}",
+            connection_retry_delay=0,
+        )
+    )
+    client.on(StreamingEvents.Error, lambda c, e: errors.append(e))
+
+    # When: connect() is called
+    try:
+        await client.connect(_default_params())
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    # Then: one handshake, and on_error gets the HTTP status
+    assert len(attempts) == 1
+    assert [(e.code, str(e)) for e in errors] == [
+        (401, "WebSocket handshake rejected (HTTP 401)")
+    ]
 
 
 @pytest.mark.parametrize("wrap", [bytearray, memoryview])

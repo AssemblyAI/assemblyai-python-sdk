@@ -1,3 +1,4 @@
+import threading
 from typing import Any, Dict, List
 from urllib.parse import urlencode
 
@@ -468,6 +469,31 @@ def test_delete_by_id_async(httpx_mock: HTTPXMock):
     assert transcript.error is None
     assert transcript.text == mock_transcript_response["text"]
     assert transcript.audio_url == mock_transcript_response["audio_url"]
+
+
+def test_delete_by_id_async_does_not_block_the_caller(httpx_mock: HTTPXMock):
+    mock_transcript_response = factories.generate_dict_factory(
+        factories.TranscriptDeletedResponseFactory
+    )()
+    transcript_id = mock_transcript_response["id"]
+    release = threading.Event()
+
+    def slow_delete(request: httpx.Request) -> httpx.Response:
+        release.wait(timeout=5)
+        return httpx.Response(httpx.codes.OK, json=mock_transcript_response)
+
+    httpx_mock.add_callback(
+        slow_delete,
+        url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{transcript_id}",
+        method="DELETE",
+    )
+
+    transcript_future = aai.Transcript.delete_by_id_async(transcript_id)
+    returned_while_pending = not transcript_future.done()
+    release.set()
+
+    assert returned_while_pending
+    assert transcript_future.result(timeout=5).id == transcript_id
 
 
 def test_language_codes_field():
