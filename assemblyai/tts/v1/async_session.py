@@ -36,7 +36,9 @@ _Handler = Callable[[Any], Any]
 
 
 def websocket_connect_async(
-    uri: str, additional_headers: Dict[str, Optional[str]]
+    uri: str,
+    additional_headers: Dict[str, Optional[str]],
+    open_timeout: Optional[float] = 10.0,
 ) -> Any:
     """Opens an asyncio websocket with whichever websockets client the
     streaming client uses, importing it lazily so `import assemblyai` does
@@ -51,7 +53,10 @@ def websocket_connect_async(
     from ...streaming.v3._tls import _shared_tls_context
     from ...streaming.v3.async_client import _WS_HEADER_KW, _ws_connect
 
-    kwargs: Dict[str, Any] = {_WS_HEADER_KW: additional_headers}
+    kwargs: Dict[str, Any] = {
+        _WS_HEADER_KW: additional_headers,
+        "open_timeout": open_timeout,
+    }
     if urlsplit(uri).scheme == "wss":
         kwargs["ssl"] = _shared_tls_context()
     return _ws_connect(uri, **kwargs)
@@ -168,7 +173,10 @@ class AsyncTTSSession:
         )
         try:
             self._ws = await asyncio.wait_for(
-                websocket_connect_async(uri, headers), timeout=self._connect_timeout
+                websocket_connect_async(
+                    uri, headers, open_timeout=self._connect_timeout
+                ),
+                timeout=self._connect_timeout,
             )
         except Exception as exc:  # the handshake failed
             await self.close()  # ends any audio() waiting on the fresh state
