@@ -246,7 +246,6 @@ class Transcript(_BaseTranscript):
             client=self._client,
             transcript_id=transcript_id,
         )
-        self._executor = concurrent.futures.ThreadPoolExecutor()
 
     def wait_for_completion(self, *, poll_timeout: Optional[float] = None) -> Self:
         """
@@ -268,9 +267,15 @@ class Transcript(_BaseTranscript):
         *,
         poll_timeout: Optional[float] = None,
     ) -> concurrent.futures.Future[Self]:
-        return self._executor.submit(
+        # Shutting down without waiting still runs the submitted poll; the
+        # worker thread then exits instead of staying parked on this transcript.
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(
             functools.partial(self.wait_for_completion, poll_timeout=poll_timeout)
         )
+        executor.shutdown(wait=False)
+
+        return future
 
     @classmethod
     def from_response(
