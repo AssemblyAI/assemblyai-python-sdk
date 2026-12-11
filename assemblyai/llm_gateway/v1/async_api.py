@@ -16,6 +16,7 @@ from .api import (
     ENDPOINT_MODELS,
     ENDPOINT_UNDERSTANDING,
     ENDPOINT_UNDERSTANDING_VALIDATE,
+    _cut_error,
     _error_from_response,
 )
 
@@ -26,6 +27,16 @@ __all__ = [
     "create_understanding",
     "validate_understanding",
 ]
+
+
+async def _aiter_stream_lines(response: httpx.Response) -> AsyncIterator[str]:
+    """Yields the body's lines, raising `LLMGatewayError` if it is cut."""
+
+    try:
+        async for line in response.aiter_lines():
+            yield line
+    except httpx.TransportError as error:
+        raise _cut_error(error) from error
 
 
 async def list_models(
@@ -88,7 +99,9 @@ async def stream_completion(
     SSE lines terminated by `data: [DONE]`); other providers' streaming
     framing was not verified and may not parse into `LLMGatewayCompletionChunk`.
 
-    Raises: `LLMGatewayError` if the request fails before any bytes stream.
+    Raises: `LLMGatewayError` if the request fails before any bytes stream,
+        or if the body is cut mid-stream (a dropped connection, a protocol
+        error or a read timeout).
     """
     async with client.stream(
         "POST",
@@ -100,7 +113,7 @@ async def stream_completion(
             await response.aread()
             raise _error_from_response(response)
 
-        async for line in response.aiter_lines():
+        async for line in _aiter_stream_lines(response):
             if not line.startswith("data: "):
                 continue
             payload = line[len("data: ") :].strip()
