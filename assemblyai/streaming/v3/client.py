@@ -17,6 +17,7 @@ from ._base import (
     _as_bytes_chunk,
     _BaseStreamingClient,
     _build_headers,
+    _build_http_base_url,
     _build_uri,
     _dump_model,
     _dump_model_json,
@@ -439,7 +440,7 @@ class _HTTPClient:
             headers["Authorization"] = api_key
 
         self._http_client = httpx.Client(
-            base_url="https://" + api_host,
+            base_url=_build_http_base_url(api_host),
             headers=headers,
         )
 

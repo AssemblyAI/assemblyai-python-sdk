@@ -174,6 +174,14 @@ def _build_uri(host: str, params: RealTimeParameters) -> str:
     return f"wss://{host}/v3/ws?{params_encoded}"
 
 
+def _build_http_base_url(host: str) -> str:
+    if host.startswith("ws://"):
+        return "http://" + host[len("ws://") :]
+    if host.startswith("wss://"):
+        return "https://" + host[len("wss://") :]
+    return "https://" + host
+
+
 def _build_headers(options: RealTimeTranscriberOptions) -> Dict[str, Optional[str]]:
     # Matches the pre-refactor sync behavior: ``Authorization`` is left as the
     # raw value (may be ``None`` when neither ``token`` nor ``api_key`` is set,
