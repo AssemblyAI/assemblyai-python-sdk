@@ -299,6 +299,25 @@ async def test_transcribe_live_uses_default_config_and_per_call_override(monkeyp
     assert second["config"] == {"llm_instruction": "override instruction"}
 
 
+async def test_transcribe_live_sends_llm(monkeypatch):
+    # Given a config with an own LLM request
+    seen = _capture(monkeypatch)
+    llm = {
+        "model": "gemma-4-31b",
+        "messages": [{"role": "user", "content": "{{turn}}"}],
+    }
+
+    # When streaming
+    async with aai.AsyncDictationTranscriber() as transcriber:
+        await transcriber.transcribe_live(
+            _achunks(b"RIFF"), config=aai.DictationConfig(llm=llm)
+        )
+
+    # Then the config handed to the transport carries it under `llm`
+    (call,) = seen["calls"]
+    assert call["config"] == {"llm": llm}
+
+
 async def test_transcribe_live_marks_pcm_from_config(monkeypatch):
     # Given a config carrying the fields only raw PCM needs
     seen = _capture(monkeypatch)
@@ -636,6 +655,37 @@ async def test_live_session_abort_after_completion_is_a_no_op(monkeypatch):
 
         await session.abort()
         assert await session.result() is result
+
+
+async def test_live_session_result_raises_when_aborted_while_waiting(monkeypatch):
+    # Given a session whose upload is still in flight when result() waits
+    upload_may_finish = asyncio.Event()
+
+    async def slow_transport(client, **kwargs):
+        await upload_may_finish.wait()
+        async for _chunk in kwargs["chunks"]:
+            pass
+        return aai.DictationResponse.parse_obj(_OK_RESPONSE)
+
+    monkeypatch.setattr(async_api, "transcribe_live", slow_transport)
+
+    async with aai.AsyncDictationTranscriber() as transcriber:
+        session = transcriber.open_live()
+        session.write(b"RIFF")
+        waiter = asyncio.ensure_future(session.result())
+        await asyncio.sleep(0)
+        assert session.closed
+
+        # When it is aborted while result() is waiting
+        aborter = asyncio.ensure_future(session.abort())
+        await asyncio.sleep(0)
+        upload_may_finish.set()
+        await aborter
+
+        # Then result() raises the documented RuntimeError, not the private
+        # exception the producer uses to stop the upload
+        with pytest.raises(RuntimeError, match="aborted; there is no result"):
+            await waiter
 
 
 async def test_live_session_rejects_other_products_configs():

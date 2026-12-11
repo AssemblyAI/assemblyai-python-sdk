@@ -11,6 +11,10 @@ from ... import client as _client
 from ... import types
 from .transcript import Transcript
 
+# How many transcripts of a group are polled at once. Matches the cap the
+# `Transcriber` puts on concurrent group submissions.
+_MAX_POLLING_WORKERS = 8
+
 
 class _TranscriptGroupImpl:
     def __init__(
@@ -54,9 +58,12 @@ class _TranscriptGroupImpl:
 
         future_transcripts: Set[concurrent.futures.Future[Transcript]] = set()
 
-        for transcript in self.transcripts:
-            future = transcript.wait_for_completion_async()
-            future_transcripts.add(future)
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=_MAX_POLLING_WORKERS
+        ) as executor:
+            for transcript in self.transcripts:
+                future = executor.submit(transcript.wait_for_completion)
+                future_transcripts.add(future)
 
         finished_futures, _ = concurrent.futures.wait(future_transcripts)
 
