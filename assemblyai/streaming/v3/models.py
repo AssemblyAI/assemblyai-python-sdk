@@ -498,9 +498,16 @@ StreamingClientOptions = RealTimeTranscriberOptions
 
 
 class RealTimeError(Exception):
-    def __init__(self, message: str, code: Optional[int] = None):
+    def __init__(
+        self,
+        message: str,
+        code: Optional[int] = None,
+        reason: Optional[str] = None,
+    ):
         super().__init__(message)
         self.code = code
+        # The reason string from the server's close frame, if it sent one.
+        self.reason = reason
 
 
 # Alias: the former name for `RealTimeError`, bound to the same object.

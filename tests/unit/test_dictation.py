@@ -9,6 +9,7 @@ httpx, so a body read after the call sees a spent generator or a closed file.
 import email
 import io
 import threading
+import time
 from typing import List, Optional
 
 import httpx
@@ -884,6 +885,13 @@ def _fake_live(monkeypatch, error: Optional[Exception] = None) -> dict:
     return seen
 
 
+def _wait_for(condition) -> None:
+    deadline = time.monotonic() + 2.0
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
+
+
 def test_open_live_uploads_written_chunks_in_order(monkeypatch):
     # Given a session fed from a callback-style producer
     seen = _fake_live(monkeypatch)
@@ -918,6 +926,43 @@ def test_open_live_starts_the_request_before_any_audio(monkeypatch):
         assert not seen["completed"]
 
         session.result()
+
+
+def test_open_live_sessions_run_concurrently_on_a_small_machine(monkeypatch):
+    # Given a 2-vCPU host and a transport that holds each request open until
+    # its audio ends, the way a live upload does
+    monkeypatch.setattr(dictation_client.os, "cpu_count", lambda: 2)
+    started = threading.Semaphore(0)
+
+    def fake(client, **kwargs):
+        started.release()
+        list(kwargs["chunks"])
+        return aai.DictationResponse.parse_obj(_OK_RESPONSE)
+
+    monkeypatch.setattr(api, "transcribe_live", fake)
+
+    with aai.DictationTranscriber() as transcriber:
+        first = transcriber.open_live()
+        assert started.acquire(timeout=2.0)
+
+        # When a second session opens while the first is still recording
+        second = transcriber.open_live()
+        try:
+            # Then its request starts right away instead of queueing behind
+            # the first session's whole recording
+            assert started.acquire(timeout=2.0)
+        finally:
+            first.close()
+            second.close()
+            first.result()
+            second.result()
+
+
+def test_max_workers_still_sizes_the_pool():
+    # Given an explicit pool size
+    with aai.DictationTranscriber(max_workers=3) as transcriber:
+        # Then it is used as given
+        assert transcriber._executor._max_workers == 3
 
 
 def test_open_live_uses_the_transcribers_default_config(monkeypatch):
@@ -1070,6 +1115,49 @@ def test_live_session_abort_after_completion_is_a_no_op(monkeypatch):
         # When it is aborted anyway, then nothing changes
         session.abort()
         assert session.result() is result
+
+
+def test_live_session_result_raises_when_aborted_while_waiting(monkeypatch):
+    # Given a session whose upload is still in flight when result() waits
+    upload_may_finish = threading.Event()
+
+    def slow_transport(client, **kwargs):
+        assert upload_may_finish.wait(timeout=2.0)
+        list(kwargs["chunks"])
+        return aai.DictationResponse.parse_obj(_OK_RESPONSE)
+
+    monkeypatch.setattr(api, "transcribe_live", slow_transport)
+
+    errors: List[BaseException] = []
+
+    with aai.DictationTranscriber() as transcriber:
+        session = transcriber.open_live()
+        session.write(b"RIFF")
+
+        def wait_for_result():
+            try:
+                session.result()
+            except BaseException as error:
+                errors.append(error)
+
+        waiter = threading.Thread(target=wait_for_result)
+        waiter.start()
+        _wait_for(lambda: session.closed)
+
+        # When another thread aborts it while result() is waiting
+        aborter = threading.Thread(target=session.abort)
+        aborter.start()
+        _wait_for(lambda: session._aborted)
+        upload_may_finish.set()
+        aborter.join(timeout=2.0)
+        waiter.join(timeout=2.0)
+
+    # Then result() raises the documented RuntimeError, not the private
+    # exception the producer uses to stop the upload
+    assert not waiter.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)
+    assert str(errors[0]) == "the live session was aborted; there is no result"
 
 
 def test_live_session_rejects_other_products_configs():
