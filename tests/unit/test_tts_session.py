@@ -228,6 +228,18 @@ def test_with_connects_waits_for_begin_and_terminates_on_exit(server):
     assert server.closed
 
 
+def test_model_id_and_language_go_in_the_query_as_given(server):
+    config = aai.TTSConfig(
+        voice_id="aai-jane", model_id="assemblyai-tts-1-1", language="korean"
+    )
+    with aai.TTSSession(config=config):
+        pass
+
+    query = parse_qs(urlsplit(server.connect.call_args.args[0]).query)
+    assert query["model_id"] == ["assemblyai-tts-1-1"]
+    assert query["language"] == ["korean"]
+
+
 def test_speak_sends_generate_and_flush_and_yields_the_audio(server):
     with aai.TTSSession() as session:
         chunks = _drain(session.speak("Hello there."))
