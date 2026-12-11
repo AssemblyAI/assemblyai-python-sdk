@@ -138,9 +138,11 @@ class AsyncCompletionsResource(_base._BaseResource):
         `LLMGatewayChatCompletion`. Chunk parsing is verified for
         OpenAI-routed models only.
 
-        Raises: `LLMGatewayError` if the request fails (for a stream, only if
-            it fails before any bytes are received — a failure mid-stream
-            just truncates the iterator).
+        Raises: `LLMGatewayError` if the request fails. A stream sends its
+            request when iteration starts, so for a stream the iteration
+            raises it: before the first chunk if the request is refused, or
+            after the chunks already received if the body is cut mid-stream
+            (retry the request then).
         """
         body = _base.completion_body(
             model=model, messages=messages, stream=stream, extra=kwargs

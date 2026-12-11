@@ -190,6 +190,31 @@ def test_submit_url_fails(httpx_mock: HTTPXMock):
     assert len(httpx_mock.get_requests()) == 1
 
 
+def test_submit_sends_unmodeled_raw_config_fields(httpx_mock: HTTPXMock):
+    """
+    Tests that a field set on `config.raw` that the SDK does not model yet is
+    sent with the transcript request.
+    """
+
+    httpx_mock.add_response(
+        url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}",
+        status_code=httpx.codes.OK,
+        method="POST",
+        json=factories.generate_dict_factory(
+            factories.TranscriptProcessingResponseFactory
+        )(),
+    )
+
+    config = aai.TranscriptionConfig(speaker_labels=True)
+    config.raw.some_new_server_option = "on"
+
+    aai.Transcriber().submit("https://example.org/audio.wav", config=config)
+
+    request = json.loads(httpx_mock.get_requests()[0].content.decode())
+    assert request["speaker_labels"] is True
+    assert request["some_new_server_option"] == "on"
+
+
 def test_submit_file_fails_due_api_error(httpx_mock: HTTPXMock):
     """
     Tests whether the submission of a file fails due to an API error.
