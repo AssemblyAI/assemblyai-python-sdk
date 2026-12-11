@@ -335,9 +335,12 @@ class _BaseStreamingClient:
         if isinstance(error, websockets.exceptions.ConnectionClosed):
             if error.code == 1000:
                 return None
+            reason = error.reason or None
             if error.code is not None and error.code in RealTimeErrorCodes:
                 message = RealTimeErrorCodes[error.code]
+                if reason and reason != message:
+                    message = f"{message}: {reason}"
             else:
-                message = error.reason or f"Connection closed (code={error.code})"
-            return RealTimeError(message=message, code=error.code)
+                message = reason or f"Connection closed (code={error.code})"
+            return RealTimeError(message=message, code=error.code, reason=reason)
         return RealTimeError(message=f"Connection failed: {error}")

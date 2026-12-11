@@ -737,6 +737,43 @@ async def test_handler_exception_does_not_block_shutdown(mocker: MockFixture):
     await client.disconnect()
 
 
+@pytest.mark.parametrize(
+    "code, reason, expected_message, expected_reason",
+    [
+        (
+            3006,
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Input validation error: Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+        ),
+        (3006, "", "Input validation error", None),
+        (1008, "Invalid API key", "Invalid API key", "Invalid API key"),
+    ],
+)
+async def test_close_error_keeps_the_server_close_reason(
+    mocker: MockFixture, code, reason, expected_message, expected_reason
+):
+    fake_ws = _FakeAsyncWebSocket()
+    _patch_connect(mocker, fake_ws)
+    received = []
+
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    client.on(StreamingEvents.Error, lambda _client, err: received.append(err))
+    await client.connect(_default_params())
+
+    fake_ws.push_close(ConnectionClosed(rcvd=Close(code, reason), sent=None))
+    await _wait_for_tasks(client)
+
+    assert len(received) == 1
+    assert str(received[0]) == expected_message
+    assert received[0].code == code
+    assert received[0].reason == expected_reason
+
+    await client.disconnect()
+
+
 async def test_invalid_status_during_connect_dispatches_error(mocker: MockFixture):
     received = []
 
