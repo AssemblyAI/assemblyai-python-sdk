@@ -1,4 +1,4 @@
-from typing import BinaryIO, Union
+from typing import BinaryIO, Dict, Optional, Union
 
 import httpx
 
@@ -27,6 +27,7 @@ def _get_error_message(response: httpx.Response) -> str:
 def upload_file(
     client: httpx.Client,
     audio_file: Union[bytes, BinaryIO],
+    headers: Optional[Dict[str, str]] = None,
 ) -> str:
     """
     Uploads the given file.
@@ -34,6 +35,7 @@ def upload_file(
     Args:
         `client`: the HTTP client
         `audio_file`: the raw audio bytes, or an opened file (in binary mode)
+        `headers`: extra headers for the body, such as `Content-Length`.
 
     Returns: The URL of the uploaded audio file.
     """
@@ -41,6 +43,7 @@ def upload_file(
     response = client.post(
         ENDPOINT_UPLOAD,
         content=audio_file,
+        headers=headers,
     )
 
     if response.status_code != httpx.codes.OK:
