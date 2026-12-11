@@ -10,6 +10,7 @@ import asyncio
 import email
 import io
 import threading
+import time
 from typing import List, Optional
 
 import httpx
@@ -294,6 +295,28 @@ def test_transcribe_live_parses_response(httpx_mock: HTTPXMock):
     assert result.session_id == _OK_RESPONSE["session_id"]
 
 
+def test_transcribe_live_parses_post_speech_ms(httpx_mock: HTTPXMock):
+    # Given a live response carrying the post-speech wait
+    httpx_mock.add_response(
+        url=STREAM_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        json={**_OK_RESPONSE, "post_speech_ms": 182.4},
+    )
+
+    result = aai.SyncTranscriber().transcribe_live(_chunks(b"RIFF", b"fake"))
+
+    assert result.post_speech_ms == 182.4
+
+
+def test_post_speech_ms_is_none_when_the_server_omits_it(httpx_mock: HTTPXMock):
+    _mock_ok(httpx_mock)
+
+    result = aai.SyncTranscriber().transcribe_live(_chunks(b"RIFF", b"fake"))
+
+    assert result.post_speech_ms is None
+
+
 def test_transcribe_live_sends_model_header(httpx_mock: HTTPXMock):
     # Given a mocked streaming endpoint
     _mock_ok(httpx_mock)
@@ -522,6 +545,13 @@ async def _adrain(chunks):
     return [chunk async for chunk in chunks]
 
 
+def _wait_for(condition) -> None:
+    deadline = time.monotonic() + 2.0
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
+
+
 def test_open_live_uploads_written_chunks_in_order(monkeypatch):
     # Given a session fed from a callback-style producer
     seen = _fake_live(monkeypatch, api, _drain)
@@ -556,6 +586,36 @@ def test_open_live_starts_the_request_before_any_audio(monkeypatch):
         assert not seen["completed"]
 
         session.result()
+
+
+def test_open_live_sessions_run_concurrently_on_a_small_machine(monkeypatch):
+    # Given a 2-vCPU host and a transport that holds each request open until
+    # its audio ends, the way a live upload does
+    monkeypatch.setattr(sync_client.os, "cpu_count", lambda: 2)
+    started = threading.Semaphore(0)
+
+    def fake(client, **kwargs):
+        started.release()
+        list(kwargs["chunks"])
+        return aai.SyncTranscriptResponse.parse_obj(_OK_RESPONSE)
+
+    monkeypatch.setattr(api, "transcribe_live", fake)
+
+    with aai.SyncTranscriber() as transcriber:
+        first = transcriber.open_live()
+        assert started.acquire(timeout=2.0)
+
+        # When a second session opens while the first is still recording
+        second = transcriber.open_live()
+        try:
+            # Then its request starts right away instead of queueing behind
+            # the first session's whole recording
+            assert started.acquire(timeout=2.0)
+        finally:
+            first.close()
+            second.close()
+            first.result()
+            second.result()
 
 
 def test_live_session_context_manager_ends_the_audio(monkeypatch):
@@ -696,6 +756,48 @@ def test_live_session_abort_after_completion_is_a_no_op(monkeypatch):
         assert session.result() is result
 
 
+def test_live_session_result_raises_when_aborted_while_waiting(monkeypatch):
+    # Given a session whose upload is still in flight when result() waits
+    upload_may_finish = threading.Event()
+
+    def slow_drain(chunks):
+        assert upload_may_finish.wait(timeout=2.0)
+        return list(chunks)
+
+    _fake_live(monkeypatch, api, slow_drain)
+
+    errors: List[BaseException] = []
+
+    with aai.SyncTranscriber() as transcriber:
+        session = transcriber.open_live()
+        session.write(b"RIFF")
+
+        def wait_for_result():
+            try:
+                session.result()
+            except BaseException as error:
+                errors.append(error)
+
+        waiter = threading.Thread(target=wait_for_result)
+        waiter.start()
+        _wait_for(lambda: session.closed)
+
+        # When another thread aborts it while result() is waiting
+        aborter = threading.Thread(target=session.abort)
+        aborter.start()
+        _wait_for(lambda: session._aborted)
+        upload_may_finish.set()
+        aborter.join(timeout=2.0)
+        waiter.join(timeout=2.0)
+
+    # Then result() raises the documented RuntimeError, not the private
+    # exception the producer uses to stop the upload
+    assert not waiter.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)
+    assert str(errors[0]) == "the live session was aborted; there is no result"
+
+
 def test_live_session_rejects_job_api_config():
     # Given the job API's config type
     with aai.SyncTranscriber() as transcriber:
@@ -827,6 +929,38 @@ async def test_async_live_session_aborts_when_the_block_raises(monkeypatch):
         assert not seen["completed"]
         with pytest.raises(RuntimeError, match="aborted"):
             await session.result()
+
+
+@pytest.mark.asyncio
+async def test_async_live_session_result_raises_when_aborted_while_waiting(
+    monkeypatch,
+):
+    # Given a session whose upload is still in flight when result() waits
+    upload_may_finish = asyncio.Event()
+
+    async def slow_drain(chunks):
+        await upload_may_finish.wait()
+        return [chunk async for chunk in chunks]
+
+    _fake_live(monkeypatch, async_api, slow_drain)
+
+    async with aai.AsyncSyncTranscriber() as transcriber:
+        session = transcriber.open_live()
+        session.write(b"RIFF")
+        waiter = asyncio.ensure_future(session.result())
+        await asyncio.sleep(0)
+        assert session.closed
+
+        # When it is aborted while result() is waiting
+        aborter = asyncio.ensure_future(session.abort())
+        await asyncio.sleep(0)
+        upload_may_finish.set()
+        await aborter
+
+        # Then result() raises the documented RuntimeError, not the private
+        # exception the producer uses to stop the upload
+        with pytest.raises(RuntimeError, match="aborted; there is no result"):
+            await waiter
 
 
 @pytest.mark.asyncio

@@ -131,7 +131,12 @@ class AsyncDictationLiveSession:
 
         self.close()
 
-        return await self._task
+        try:
+            return await self._task
+        except _Aborted:
+            raise RuntimeError(
+                "the live session was aborted; there is no result"
+            ) from None
 
     async def abort(self) -> None:
         """
