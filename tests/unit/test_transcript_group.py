@@ -1,3 +1,5 @@
+import threading
+import time
 import uuid
 
 import httpx
@@ -74,6 +76,49 @@ def test_transcript_group_check_status():
 
     transcript_group.add_transcript(transcript_error)
     assert transcript_group.status == aai.TranscriptStatus.error
+
+
+def test_wait_for_completion_polls_on_a_bounded_pool_and_leaves_no_threads(
+    httpx_mock: HTTPXMock,
+):
+    # Given a group of many transcripts, each completed on its first poll
+    transcript_ids = [str(uuid.uuid4()) for _ in range(40)]
+    threads_before = set(threading.enumerate())
+    peak_new_threads = 0
+    lock = threading.Lock()
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal peak_new_threads
+        new_threads = set(threading.enumerate()) - threads_before
+        with lock:
+            peak_new_threads = max(peak_new_threads, len(new_threads))
+        time.sleep(0.005)
+
+        response = factories.generate_dict_factory(
+            factories.TranscriptCompletedResponseFactory
+        )()
+        response["id"] = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(httpx.codes.OK, json=response)
+
+    for transcript_id in transcript_ids:
+        httpx_mock.add_callback(
+            respond,
+            url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{transcript_id}",
+            method="GET",
+        )
+
+    # When polling the whole group
+    transcript_group = aai.TranscriptGroup.get_by_ids(transcript_ids)
+
+    # Then every transcript completes
+    assert transcript_group.status == aai.TranscriptStatus.completed
+    assert sorted(t.id for t in transcript_group) == sorted(transcript_ids)
+    # And no more than 8 polling threads were ever alive
+    assert 0 < peak_new_threads <= 8
+    # And none of them outlive the call
+    assert [
+        t for t in threading.enumerate() if t not in threads_before and t.is_alive()
+    ] == []
 
 
 def test_get_by_ids(httpx_mock: HTTPXMock):
