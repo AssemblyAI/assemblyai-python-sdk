@@ -238,6 +238,33 @@ async def test_client_connect_with_extended_pii_policies(
     await client.disconnect()
 
 
+async def test_client_connect_with_resume_id(mocker: MockFixture):
+    # Given: a session resuming an earlier one
+    fake_ws = _FakeAsyncWebSocket()
+    fake_connect = _patch_connect(mocker, fake_ws)
+
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+
+    # When: connecting
+    await client.connect(
+        StreamingParameters(
+            sample_rate=16000,
+            speech_model=SpeechModel.universal_streaming_english,
+            speaker_labels=True,
+            resumable=True,
+            resume_id="4f1c2b8e-6a3d-4e7f-9b0a-1c2d3e4f5a6b",
+        )
+    )
+
+    # Then: both resume params are on the query string
+    assert "resumable=True" in fake_connect.uri
+    assert "resume_id=4f1c2b8e-6a3d-4e7f-9b0a-1c2d3e4f5a6b" in fake_connect.uri
+
+    await client.disconnect()
+
+
 async def test_stream_bytes_writes_to_socket(mocker: MockFixture):
     fake_ws = _FakeAsyncWebSocket()
     _patch_connect(mocker, fake_ws)
@@ -1665,9 +1692,9 @@ async def test_write_side_close_is_dispatched_when_read_short_circuits_on_stop(
             break
         await asyncio.sleep(0.01)
 
-    assert len(received) == 1, (
-        f"expected exactly one on_error from write-side close, got {received}"
-    )
+    assert (
+        len(received) == 1
+    ), f"expected exactly one on_error from write-side close, got {received}"
     assert received[0].code == 1011
 
     await client.disconnect()
@@ -1741,10 +1768,7 @@ async def test_final_turn_and_error_frame_survive_a_write_side_close(
     await client.disconnect()
 
 
-_ASYNC_CONNECT_PATH = (
-    "assemblyai.streaming.v3.async_client."
-    "websocket_connect_async"
-)
+_ASYNC_CONNECT_PATH = "assemblyai.streaming.v3.async_client." "websocket_connect_async"
 
 
 async def test_connect_retries_transient_failure_then_succeeds(mocker: MockFixture):
