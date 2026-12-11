@@ -373,14 +373,20 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
                 else:
                     raise ValueError(f"Attempted to send invalid message: {type(data)}")
             except websockets.exceptions.ConnectionClosed as exc:
-                # Dispatch the close directly from the write task. The read
-                # task may short-circuit on ``_stop_event`` at the top of its
-                # loop (e.g. while a buffered message was processed between
-                # ``recv()`` calls) and never observe the close in ``recv()``,
-                # so the write task can't rely on it to dispatch.
-                # ``_report_connection_closed`` is idempotent — its flag check
-                # + set is synchronous (no ``await`` between them), so if the
-                # read task also raises ``ConnectionClosed`` it'll be a no-op.
+                # While the read task is still reading, leave the close to it:
+                # ``recv()`` returns the frames received before the close (a
+                # final Turn, the server's Error) and then raises the close.
+                # Once stop is set the read task may exit at the top of its
+                # loop without another ``recv()``, so dispatch here.
+                # ``_report_connection_closed`` is idempotent, so a close the
+                # read task also observes is reported once.
+                read_task = self._read_task
+                if (
+                    read_task is not None
+                    and not read_task.done()
+                    and not self._stop_event.is_set()
+                ):
+                    return
                 await self._report_connection_closed(exc)
                 return
 
