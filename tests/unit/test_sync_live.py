@@ -295,6 +295,28 @@ def test_transcribe_live_parses_response(httpx_mock: HTTPXMock):
     assert result.session_id == _OK_RESPONSE["session_id"]
 
 
+def test_transcribe_live_parses_post_speech_ms(httpx_mock: HTTPXMock):
+    # Given a live response carrying the post-speech wait
+    httpx_mock.add_response(
+        url=STREAM_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        json={**_OK_RESPONSE, "post_speech_ms": 182.4},
+    )
+
+    result = aai.SyncTranscriber().transcribe_live(_chunks(b"RIFF", b"fake"))
+
+    assert result.post_speech_ms == 182.4
+
+
+def test_post_speech_ms_is_none_when_the_server_omits_it(httpx_mock: HTTPXMock):
+    _mock_ok(httpx_mock)
+
+    result = aai.SyncTranscriber().transcribe_live(_chunks(b"RIFF", b"fake"))
+
+    assert result.post_speech_ms is None
+
+
 def test_transcribe_live_sends_model_header(httpx_mock: HTTPXMock):
     # Given a mocked streaming endpoint
     _mock_ok(httpx_mock)

@@ -141,10 +141,10 @@ class Settings(BaseSettings):
     "The base URL for the synchronous transcription API (used by `SyncTranscriber`)"
 
     sync_http_timeout: float = 60.0
-    "The HTTP timeout for synchronous transcription requests. Kept above the server's 30s deadline so the client doesn't race it."
+    "The HTTP timeout for `SyncTranscriber.warm()` and `AsyncSyncTranscriber.warm()`, which cap it at 10 seconds. Transcription requests use `sync_live_http_timeout`."
 
     sync_live_http_timeout: float = 180.0
-    "The HTTP timeout for streamed synchronous transcription requests (`transcribe_live`). Like every httpx timeout it bounds each socket operation, not the request as a whole: connecting, each write of a chunk, and each read while waiting for the response after the last byte. Time spent waiting on the caller's producer is not counted, so it need not cover the recording. The sync API caps audio at 120 seconds and independently aborts an upload that goes silent."
+    "The HTTP timeout for synchronous transcription requests: `transcribe()`, `transcribe_live()` and `open_live()` sessions, which all send the audio over the same streamed connection. Like every httpx timeout it bounds each socket operation, not the request as a whole: connecting, each write of a chunk, and each read while waiting for the response after the last byte. Time spent waiting on the caller's producer is not counted, so it need not cover the recording. The sync API caps audio at 120 seconds and independently aborts an upload that goes silent."
 
     dictation_base_url: str = "https://dictation.assemblyai.com"
     "The base URL for the Dictation API (used by `DictationTranscriber`)"
@@ -2931,12 +2931,14 @@ class SyncTranscriptionConfig(BaseModel):
     last."""
 
     language_codes: Optional[List[str]] = None
-    """ISO 639-1 codes for the language(s) of the audio — a single-element
+    """ISO 639-1 codes for the language(s) of the audio, plus `en_au` and
+    `en_uk` for English with Australian or British spelling — a single-element
     list (e.g. `["es"]`) for monolingual audio, or several codes (e.g.
     `["en", "es"]`) for multilingual audio. Overrides the default prompt
     to guide the model to the named language(s); ignored when `prompt` is set.
-    Defaults to None. Supported: en, es, de, fr, it, pt, tr, nl, sv, no,
-    da, fi, hi, vi, ar, he, ja, ur, zh."""
+    Defaults to None. Supported: en, en_au, en_uk, es, de, fr, it, pt, tr,
+    nl, sv, no, da, fi, hi, vi, ar, he, ja, ur, zh, ko, ca, gl, ru, ro, et,
+    fa, yue, af, mr, zu, xh, nn."""
 
     sample_rate: Optional[int] = None
     "Source sample rate in Hz. Required for raw PCM audio; ignored for WAV."
@@ -3036,6 +3038,14 @@ class SyncTranscriptResponse(BaseModel):
     "Server-generated UUID for this request. Record it to correlate with support."
 
     request_time_ms: Optional[float] = None
-    """End-to-end server-side request time in milliseconds: queue wait, auth,
-    multipart parse, decode, inference, and serialization. ``None`` when the
-    server predates the field."""
+    """Server-side request time in milliseconds: queue wait, auth, multipart
+    parse, decode and inference. Encoding the response itself is not included
+    (typically well under 1 ms); the ``Server-Timing`` header's ``total``
+    includes it. ``None`` when the server predates the field."""
+
+    post_speech_ms: Optional[float] = None
+    """Live uploads only (``transcribe_live()``, ``open_live()``): milliseconds
+    from the last audio byte the server received to the finished transcript.
+    ``request_time_ms`` on a live upload includes the recording, so compare
+    latency with this field. ``None`` on ``transcribe()`` and from servers that
+    predate the field."""
