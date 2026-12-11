@@ -339,10 +339,10 @@ class Transcript(_BaseTranscript):
             A future that will resolve to a transcript object identified by the given id, with relevant fields/attributes cleared.
         """
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future_transcript = executor.submit(
-                _TranscriptImpl.delete_by_id, transcript_id
-            )
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future_transcript = executor.submit(_TranscriptImpl.delete_by_id, transcript_id)
+        # Leaving a `with` block would wait for the job, making this call block.
+        executor.shutdown(wait=False)
         return future_transcript
 
     @property

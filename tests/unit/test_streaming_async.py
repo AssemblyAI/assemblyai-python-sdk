@@ -57,6 +57,9 @@ class _FakeAsyncWebSocket:
     async def send(self, data) -> None:
         self.send_call_count += 1
         if self._send_raises is not None:
+            # As with websockets, once send() has raised the close, recv()
+            # returns the frames already received and then raises it too.
+            self.push_close(self._send_raises)
             raise self._send_raises
         self.sent.append(data)
 
@@ -1603,6 +1606,74 @@ async def test_write_side_close_is_dispatched_when_read_short_circuits_on_stop(
         f"expected exactly one on_error from write-side close, got {received}"
     )
     assert received[0].code == 1011
+
+    await client.disconnect()
+
+
+def _turn_json(order: int, text: str) -> str:
+    return json.dumps(
+        {
+            "type": "Turn",
+            "turn_order": order,
+            "turn_is_formatted": True,
+            "end_of_turn": True,
+            "transcript": text,
+            "end_of_turn_confidence": 0.9,
+            "words": [],
+        }
+    )
+
+
+async def test_final_turn_and_error_frame_survive_a_write_side_close(
+    mocker: MockFixture,
+):
+    # Given: the server sends Turn 0, Turn 1, an Error frame and its close, and
+    # the write task sees the close while the Turn 0 handler is still running
+    close_exc = ConnectionClosed(
+        rcvd=Close(1011, "See Error message for details"), sent=None
+    )
+    fake_ws = _FakeAsyncWebSocket(send_raises=close_exc)
+    _patch_connect(mocker, fake_ws)
+    events = []
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+
+    async def on_turn(_client, turn):
+        events.append(f"Turn {turn.turn_order}")
+        if turn.turn_order == 0:
+            await asyncio.wait({client._write_task}, timeout=2.0)
+
+    client.on(StreamingEvents.Turn, on_turn)
+    client.on(
+        StreamingEvents.Error, lambda _client, e: events.append(f"Error {e.code}: {e}")
+    )
+    await client.connect(_default_params())
+
+    # When: audio is queued and the server's frames arrive
+    await client.stream(bytes(320))
+    fake_ws.push_message(_turn_json(0, "first turn"))
+    fake_ws.push_message(_turn_json(1, "second turn"))
+    fake_ws.push_message(
+        json.dumps(
+            {
+                "type": "Error",
+                "error_code": 1011,
+                "error": "Transcription worker lost; please reconnect",
+            }
+        )
+    )
+    fake_ws.push_close(close_exc)
+    await _wait_for_tasks(client)
+
+    # Then: the final Turn is delivered and on_error carries the Error frame's
+    # message rather than the close reason
+    assert client._write_task.done()
+    assert events == [
+        "Turn 0",
+        "Turn 1",
+        "Error 1011: Transcription worker lost; please reconnect",
+    ]
 
     await client.disconnect()
 

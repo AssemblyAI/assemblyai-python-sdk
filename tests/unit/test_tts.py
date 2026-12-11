@@ -138,6 +138,31 @@ def test_config_fields_go_in_the_body_and_unset_ones_stay_out(httpx_mock: HTTPXM
     }
 
 
+@pytest.mark.parametrize("language", ["japanese", "cantonese", "afrikaans"])
+def test_model_id_and_language_reach_the_api_as_given(
+    httpx_mock: HTTPXMock, language: str
+):
+    # GIVEN a language that only the 25-language model speaks
+    _mock_ok(
+        httpx_mock,
+        **{"x-tts-model": "assemblyai-tts-1-1", "x-tts-language": language},
+    )
+
+    # WHEN a request names both
+    response = aai.TextToSpeech().synthesize(
+        "Hi.",
+        aai.TTSConfig(
+            voice_id="aai-jane", model_id="assemblyai-tts-1-1", language=language
+        ),
+    )
+
+    # THEN the SDK sends them unchanged (the API checks them) and reports
+    # what the API used
+    body = _sent_body(httpx_mock)
+    assert (body["model_id"], body["language"]) == ("assemblyai-tts-1-1", language)
+    assert (response.model, response.language) == ("assemblyai-tts-1-1", language)
+
+
 def test_default_config_is_used_when_no_per_call_config(httpx_mock: HTTPXMock):
     _mock_ok(httpx_mock)
     aai.TextToSpeech(config=aai.TTSConfig(voice_id="aai-alba")).synthesize("Hi.")
