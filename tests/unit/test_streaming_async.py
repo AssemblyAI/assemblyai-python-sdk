@@ -1773,6 +1773,34 @@ async def test_connect_timeout_is_honored_then_retried(mocker: MockFixture):
     assert len(errors) == 1
 
 
+async def test_connect_timeout_above_the_websockets_default_reaches_websockets(
+    mocker: MockFixture,
+):
+    # Given: websockets' connect recorded, and a connect_timeout above its
+    # 10 s default open_timeout
+    fake_ws = _FakeAsyncWebSocket()
+    calls = []
+
+    async def ws_connect(uri, **kwargs):
+        calls.append(kwargs)
+        return fake_ws
+
+    mocker.patch("assemblyai.streaming.v3.async_client._ws_connect", new=ws_connect)
+    client = AsyncStreamingClient(
+        StreamingClientOptions(
+            api_key="test", api_host="api.example.com", connect_timeout=20.0
+        )
+    )
+
+    # When: the client connects
+    await client.connect(_default_params())
+
+    # Then: websockets bounds the handshake by connect_timeout, not its default
+    assert [kwargs["open_timeout"] for kwargs in calls] == [20.0]
+
+    await client.disconnect()
+
+
 async def test_connect_does_not_retry_invalid_status(mocker: MockFixture):
     # Given: the server rejects the handshake at the HTTP layer (401).
     attempts = {"n": 0}

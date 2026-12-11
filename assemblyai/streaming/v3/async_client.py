@@ -74,7 +74,9 @@ logger = logging.getLogger(__name__)
 
 
 def websocket_connect_async(
-    uri: str, additional_headers: Dict[str, Optional[str]]
+    uri: str,
+    additional_headers: Dict[str, Optional[str]],
+    open_timeout: Optional[float] = 10.0,
 ) -> Any:
     """Open a websocket connection using whichever ``websockets`` API is
     available. Returns the underlying ``Connect`` awaitable so callers may
@@ -85,8 +87,13 @@ def websocket_connect_async(
     returned by ``_build_headers``; an ``Authorization`` value of ``None``
     (no credentials configured) is forwarded to the underlying websockets
     library so the misconfiguration surfaces at the handshake layer.
+
+    ``open_timeout`` is websockets' own handshake timeout; callers pass their
+    ``connect_timeout`` so the library's default does not cap it.
     """
-    return _ws_connect(uri, **{_WS_HEADER_KW: additional_headers})
+    return _ws_connect(
+        uri, open_timeout=open_timeout, **{_WS_HEADER_KW: additional_headers}
+    )
 
 
 class AsyncRealTimeTranscriber(_BaseStreamingClient):
@@ -179,7 +186,11 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
         for attempt in range(options.max_connection_retries + 1):
             try:
                 self._websocket = await asyncio.wait_for(
-                    websocket_connect_async(uri, additional_headers=headers),
+                    websocket_connect_async(
+                        uri,
+                        additional_headers=headers,
+                        open_timeout=options.connect_timeout,
+                    ),
                     timeout=options.connect_timeout,
                 )
                 break
