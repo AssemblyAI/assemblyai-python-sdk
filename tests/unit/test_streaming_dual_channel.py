@@ -335,6 +335,29 @@ def test_mixer_close_channel_lets_survivor_drain():
     assert sum(len(b) // 2 for b in mixer.drain()) == 800
 
 
+def test_mixer_close_channel_keeps_mixing_the_other_survivors():
+    # Given: three channels, and the last 50ms of "c" buffered when its source
+    # ends
+    mixer = _mixer(("a", "b", "c"))
+    mixer.ingest("c", _pcm(900, 800))
+    mixer.close_channel("c")
+
+    # When: the survivors feed one second in 100ms blocks, taking turns and
+    # draining after every block as ChannelStreamer.stream does
+    out = array("h")
+    for _ in range(10):
+        for channel, value in (("a", 3000), ("b", 6000)):
+            mixer.ingest(channel, _pcm(value, 1600))
+            for chunk in mixer.drain():
+                out.frombytes(chunk)
+
+    # Then: one second of input yields one second of mono, every sample mixes
+    # both survivors, and "c" contributes its buffered tail, then silence
+    assert len(out) == SAMPLE_RATE
+    assert list(out[:800]) == [round((3000 + 6000 + 900) / 3)] * 800
+    assert set(out[800:]) == {round((3000 + 6000) / 3)}
+
+
 # --------------------------------------------------------------------------- #
 # coordinators
 # --------------------------------------------------------------------------- #

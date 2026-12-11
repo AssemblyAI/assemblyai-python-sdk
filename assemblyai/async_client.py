@@ -7,6 +7,7 @@ from typing_extensions import Self
 from . import types
 from .client import (
     _CLOSED_CLIENT_ERROR,
+    _HTTP_POOL_HOLDERS,
     _MISSING_API_KEY_ERROR,
     _TTS_POOL_HOLDERS,
     _build_headers,
@@ -71,13 +72,7 @@ class AsyncClient:
             self._last_response = response
 
         self._event_hooks = {"response": [_store_response]}
-        self._http_client = httpx.AsyncClient(
-            base_url=self._settings.base_url,
-            headers=_build_headers(self._settings),
-            timeout=self._settings.http_timeout,
-            limits=_build_limits(self._settings),
-            event_hooks=self._event_hooks,
-        )
+        self._http_client: Optional[httpx.AsyncClient] = self._build_http_client()
 
         # Built when an `AsyncTextToSpeech` takes this client, or on first
         # use, so a client that never speaks pays nothing for it.
@@ -114,7 +109,35 @@ class AsyncClient:
             The current HTTP client.
         """
 
-        return self._http_client
+        client = self._http_client
+        if client is None:
+            client = self._http_client = self._build_http_client()
+
+        return client
+
+    def _build_http_client(self) -> httpx.AsyncClient:
+        """
+        Builds the main pool: in `__init__`, and on first use in a forked
+        child, which drops the pool it inherited.
+        """
+
+        client = httpx.AsyncClient(
+            base_url=self._settings.base_url,
+            headers=_build_headers(self._settings),
+            timeout=self._settings.http_timeout,
+            limits=_build_limits(self._settings),
+            event_hooks=self._event_hooks,
+        )
+        _HTTP_POOL_HOLDERS.add(self)
+
+        return client
+
+    def _forget_http_client(self) -> None:
+        """Drops the main pool unclosed, unless it is closed; see `client._forget_http_pools_in_child`."""
+
+        client = self._http_client
+        if client is not None and not client.is_closed:
+            self._http_client = None
 
     @property
     def tts_http_client(self) -> httpx.AsyncClient:
@@ -170,7 +193,7 @@ class AsyncClient:
 
         self._closed = True
         try:
-            await self._http_client.aclose()
+            await self.http_client.aclose()
         finally:
             if self._tts_http_client is not None:
                 await self._tts_http_client.aclose()
