@@ -138,7 +138,12 @@ class DictationLiveSession:
 
         self.close()
 
-        return self._future.result()
+        try:
+            return self._future.result()
+        except _Aborted:
+            raise RuntimeError(
+                "the live session was aborted; there is no result"
+            ) from None
 
     def abort(self) -> None:
         """
