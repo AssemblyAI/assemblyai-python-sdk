@@ -1803,6 +1803,48 @@ async def test_connect_does_not_retry_invalid_status(mocker: MockFixture):
     assert errors[0].code == 401
 
 
+async def test_an_http_rejection_from_the_installed_websockets_client_is_not_retried():
+    # Given: a local server that answers every WebSocket upgrade with HTTP 401,
+    # reached through whichever websockets client is installed (the legacy one
+    # raises InvalidStatusCode, the current one InvalidStatus)
+    attempts = []
+
+    async def reject(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        attempts.append(1)
+        writer.write(
+            b"HTTP/1.1 401 Unauthorized\r\n"
+            b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(reject, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    errors = []
+    client = AsyncStreamingClient(
+        StreamingClientOptions(
+            api_key="test",
+            api_host=f"ws://127.0.0.1:{port}",
+            connection_retry_delay=0,
+        )
+    )
+    client.on(StreamingEvents.Error, lambda c, e: errors.append(e))
+
+    # When: connect() is called
+    try:
+        await client.connect(_default_params())
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    # Then: one handshake, and on_error gets the HTTP status
+    assert len(attempts) == 1
+    assert [(e.code, str(e)) for e in errors] == [
+        (401, "WebSocket handshake rejected (HTTP 401)")
+    ]
+
+
 @pytest.mark.parametrize("wrap", [bytearray, memoryview])
 async def test_stream_accepts_bytes_like_buffer(mocker: MockFixture, wrap):
     fake_ws = _FakeAsyncWebSocket()
