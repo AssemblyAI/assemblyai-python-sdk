@@ -55,6 +55,25 @@ def _error_from_response(response: httpx.Response) -> types.LLMGatewayError:
     )
 
 
+def _cut_error(error: Exception) -> types.LLMGatewayError:
+    """The error for a stream whose body is cut mid-way: retry the request."""
+
+    return types.LLMGatewayError(
+        f"The stream was cut before it completed ({type(error).__name__}). "
+        "Retry the request.",
+        status_code=200,
+    )
+
+
+def _iter_stream_lines(response: httpx.Response) -> Iterator[str]:
+    """Yields the body's lines, raising `LLMGatewayError` if it is cut."""
+
+    try:
+        yield from response.iter_lines()
+    except httpx.TransportError as error:
+        raise _cut_error(error) from error
+
+
 def list_models(
     client: httpx.Client,
     *,
@@ -122,7 +141,9 @@ def stream_completion(
     SSE lines terminated by `data: [DONE]`); other providers' streaming
     framing was not verified and may not parse into `LLMGatewayCompletionChunk`.
 
-    Raises: `LLMGatewayError` if the request fails before any bytes stream.
+    Raises: `LLMGatewayError` if the request fails before any bytes stream,
+        or if the body is cut mid-stream (a dropped connection, a protocol
+        error or a read timeout).
     """
     with client.stream(
         "POST",
@@ -134,7 +155,7 @@ def stream_completion(
             response.read()
             raise _error_from_response(response)
 
-        for line in response.iter_lines():
+        for line in _iter_stream_lines(response):
             if not line.startswith("data: "):
                 continue
             payload = line[len("data: ") :].strip()

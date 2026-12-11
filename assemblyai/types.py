@@ -141,10 +141,10 @@ class Settings(BaseSettings):
     "The base URL for the synchronous transcription API (used by `SyncTranscriber`)"
 
     sync_http_timeout: float = 60.0
-    "The HTTP timeout for synchronous transcription requests. Kept above the server's 30s deadline so the client doesn't race it."
+    "The HTTP timeout for `SyncTranscriber.warm()` and `AsyncSyncTranscriber.warm()`, which cap it at 10 seconds. Transcription requests use `sync_live_http_timeout`."
 
     sync_live_http_timeout: float = 180.0
-    "The HTTP timeout for streamed synchronous transcription requests (`transcribe_live`). Like every httpx timeout it bounds each socket operation, not the request as a whole: connecting, each write of a chunk, and each read while waiting for the response after the last byte. Time spent waiting on the caller's producer is not counted, so it need not cover the recording. The sync API caps audio at 120 seconds and independently aborts an upload that goes silent."
+    "The HTTP timeout for synchronous transcription requests: `transcribe()`, `transcribe_live()` and `open_live()` sessions, which all send the audio over the same streamed connection. Like every httpx timeout it bounds each socket operation, not the request as a whole: connecting, each write of a chunk, and each read while waiting for the response after the last byte. Time spent waiting on the caller's producer is not counted, so it need not cover the recording. The sync API caps audio at 120 seconds and independently aborts an upload that goes silent."
 
     dictation_base_url: str = "https://dictation.assemblyai.com"
     "The base URL for the Dictation API (used by `DictationTranscriber`)"
@@ -1954,6 +1954,8 @@ class TranscriptionConfig:
             auth_header_name: The name of the header that is sent when the `url` is being called.
             auth_header_value: The value of the `auth_header_name` that is sent when the `url` is being called.
 
+        The auth header is only set when both `auth_header_name` and `auth_header_value`
+        are given. Otherwise any previously set auth header is removed.
         """
 
         if url is None:
@@ -1967,6 +1969,9 @@ class TranscriptionConfig:
         if auth_header_name and auth_header_value:
             self._raw_transcription_config.webhook_auth_header_name = auth_header_name
             self._raw_transcription_config.webhook_auth_header_value = auth_header_value
+        else:
+            self._raw_transcription_config.webhook_auth_header_name = None
+            self._raw_transcription_config.webhook_auth_header_value = None
 
         return self
 
@@ -2638,6 +2643,14 @@ class TranscriptRequest(BaseTranscript):
     """
     Transcript request schema
     """
+
+    # Forwards the fields `RawTranscriptionConfig` accepts but does not model.
+    if pydantic_v2:
+        model_config = ConfigDict(extra="allow")
+    else:
+
+        class Config:
+            extra = "allow"
 
 
 class TranscriptWarning(BaseModel):

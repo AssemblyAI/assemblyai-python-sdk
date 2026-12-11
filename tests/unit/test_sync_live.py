@@ -10,6 +10,7 @@ import asyncio
 import email
 import io
 import threading
+import time
 from typing import List, Optional
 
 import httpx
@@ -544,6 +545,13 @@ async def _adrain(chunks):
     return [chunk async for chunk in chunks]
 
 
+def _wait_for(condition) -> None:
+    deadline = time.monotonic() + 2.0
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
+
+
 def test_open_live_uploads_written_chunks_in_order(monkeypatch):
     # Given a session fed from a callback-style producer
     seen = _fake_live(monkeypatch, api, _drain)
@@ -748,6 +756,48 @@ def test_live_session_abort_after_completion_is_a_no_op(monkeypatch):
         assert session.result() is result
 
 
+def test_live_session_result_raises_when_aborted_while_waiting(monkeypatch):
+    # Given a session whose upload is still in flight when result() waits
+    upload_may_finish = threading.Event()
+
+    def slow_drain(chunks):
+        assert upload_may_finish.wait(timeout=2.0)
+        return list(chunks)
+
+    _fake_live(monkeypatch, api, slow_drain)
+
+    errors: List[BaseException] = []
+
+    with aai.SyncTranscriber() as transcriber:
+        session = transcriber.open_live()
+        session.write(b"RIFF")
+
+        def wait_for_result():
+            try:
+                session.result()
+            except BaseException as error:
+                errors.append(error)
+
+        waiter = threading.Thread(target=wait_for_result)
+        waiter.start()
+        _wait_for(lambda: session.closed)
+
+        # When another thread aborts it while result() is waiting
+        aborter = threading.Thread(target=session.abort)
+        aborter.start()
+        _wait_for(lambda: session._aborted)
+        upload_may_finish.set()
+        aborter.join(timeout=2.0)
+        waiter.join(timeout=2.0)
+
+    # Then result() raises the documented RuntimeError, not the private
+    # exception the producer uses to stop the upload
+    assert not waiter.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)
+    assert str(errors[0]) == "the live session was aborted; there is no result"
+
+
 def test_live_session_rejects_job_api_config():
     # Given the job API's config type
     with aai.SyncTranscriber() as transcriber:
@@ -879,6 +929,38 @@ async def test_async_live_session_aborts_when_the_block_raises(monkeypatch):
         assert not seen["completed"]
         with pytest.raises(RuntimeError, match="aborted"):
             await session.result()
+
+
+@pytest.mark.asyncio
+async def test_async_live_session_result_raises_when_aborted_while_waiting(
+    monkeypatch,
+):
+    # Given a session whose upload is still in flight when result() waits
+    upload_may_finish = asyncio.Event()
+
+    async def slow_drain(chunks):
+        await upload_may_finish.wait()
+        return [chunk async for chunk in chunks]
+
+    _fake_live(monkeypatch, async_api, slow_drain)
+
+    async with aai.AsyncSyncTranscriber() as transcriber:
+        session = transcriber.open_live()
+        session.write(b"RIFF")
+        waiter = asyncio.ensure_future(session.result())
+        await asyncio.sleep(0)
+        assert session.closed
+
+        # When it is aborted while result() is waiting
+        aborter = asyncio.ensure_future(session.abort())
+        await asyncio.sleep(0)
+        upload_may_finish.set()
+        await aborter
+
+        # Then result() raises the documented RuntimeError, not the private
+        # exception the producer uses to stop the upload
+        with pytest.raises(RuntimeError, match="aborted; there is no result"):
+            await waiter
 
 
 @pytest.mark.asyncio

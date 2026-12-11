@@ -326,6 +326,50 @@ def test_get_sentences_and_paragraphs_fails(httpx_mock: HTTPXMock):
     assert len(httpx_mock.get_requests()) == 2
 
 
+def test_transcript_built_from_an_id_needs_no_fetch(httpx_mock: HTTPXMock):
+    """
+    Tests that a `Transcript` built from only its id can export subtitles,
+    search words, and get sentences and paragraphs, like `AsyncTranscript`.
+    """
+
+    transcript = aai.Transcript("t1")
+    base_url = f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/t1"
+
+    httpx_mock.add_response(url=f"{base_url}/srt", method="GET", text="srt")
+    httpx_mock.add_response(url=f"{base_url}/vtt", method="GET", text="vtt")
+    httpx_mock.add_response(
+        url=f"{base_url}/word-search?words=hello",
+        method="GET",
+        json=factories.generate_dict_factory(
+            factories.WordSearchMatchResponseFactory
+        )(),
+    )
+    httpx_mock.add_response(
+        url=f"{base_url}/sentences",
+        method="GET",
+        json=factories.generate_dict_factory(factories.SentencesResponseFactory)(),
+    )
+    httpx_mock.add_response(
+        url=f"{base_url}/paragraphs",
+        method="GET",
+        json=factories.generate_dict_factory(factories.ParagraphsResponseFactory)(),
+    )
+
+    assert transcript.export_subtitles_srt() == "srt"
+    assert transcript.export_subtitles_vtt() == "vtt"
+    assert transcript.word_search(["hello"])
+    assert transcript.get_sentences()
+    assert transcript.get_paragraphs()
+
+    assert [request.url.path for request in httpx_mock.get_requests()] == [
+        "/v2/transcript/t1/srt",
+        "/v2/transcript/t1/vtt",
+        "/v2/transcript/t1/word-search",
+        "/v2/transcript/t1/sentences",
+        "/v2/transcript/t1/paragraphs",
+    ]
+
+
 def test_get_by_id_completed(httpx_mock: HTTPXMock):
     """
     Tests that a completed transcript can be retrieved by its ID.
@@ -423,6 +467,27 @@ def test_get_by_id_async(httpx_mock: HTTPXMock):
     assert transcript.status == aai.TranscriptStatus.completed
     assert transcript.id == transcript_id
     assert transcript.error is None
+
+
+def test_wait_for_completion_async_leaves_no_thread_running(httpx_mock: HTTPXMock):
+    transcript_id = "123"
+    httpx_mock.add_response(
+        url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{transcript_id}",
+        status_code=httpx.codes.OK,
+        method="GET",
+        json=factories.generate_dict_factory(
+            factories.TranscriptCompletedResponseFactory
+        )(),
+    )
+    threads_before = set(threading.enumerate())
+
+    transcript = aai.Transcript.get_by_id_async(transcript_id).result()
+
+    assert transcript.status == aai.TranscriptStatus.completed
+    new_threads = set(threading.enumerate()) - threads_before
+    for thread in new_threads:
+        thread.join(timeout=1)
+    assert [t for t in new_threads if t.is_alive()] == []
 
 
 def test_delete_by_id(httpx_mock: HTTPXMock):
