@@ -3,7 +3,17 @@ import collections.abc
 import inspect
 import json
 import logging
-from typing import Any, AsyncIterable, Callable, Dict, Iterable, Optional, Union
+from typing import (
+    Any,
+    AsyncIterable,
+    Callable,
+    Dict,
+    Iterable,
+    Optional,
+    Tuple,
+    Type,
+    Union,
+)
 
 import httpx
 import websockets
@@ -11,17 +21,24 @@ from pydantic import BaseModel
 
 # Prefer the new asyncio client API (websockets >= 13). Fall back to the legacy
 # top-level connect for older versions the SDK still supports per ``setup.py``
-# (``websockets>=11.0``). The two APIs differ only in the header-kwarg name
-# (``additional_headers`` vs ``extra_headers``); the ``websocket_connect_async``
-# wrapper below papers that over so tests and callers see one entry point.
+# (``websockets>=11.0``). The two APIs differ in the header-kwarg name
+# (``additional_headers`` vs ``extra_headers``), which the
+# ``websocket_connect_async`` wrapper below papers over so tests and callers see
+# one entry point, and in the exception an HTTP rejection of the handshake
+# raises (``InvalidStatus`` vs the legacy ``InvalidStatusCode``).
 try:
     from websockets.asyncio.client import connect as _ws_connect
 
     _WS_HEADER_KW = "additional_headers"
+    _WS_REJECTIONS: Tuple[Type[Exception], ...] = (websockets.exceptions.InvalidStatus,)
 except ImportError:  # pragma: no cover - exercised on websockets <13 only
     from websockets.client import connect as _ws_connect  # type: ignore[no-redef]
 
     _WS_HEADER_KW = "extra_headers"
+    _WS_REJECTIONS = (
+        websockets.exceptions.InvalidStatus,
+        websockets.exceptions.InvalidStatusCode,  # type: ignore[attr-defined]
+    )
 
 from ._base import (
     _as_bytes_chunk,
@@ -57,7 +74,9 @@ logger = logging.getLogger(__name__)
 
 
 def websocket_connect_async(
-    uri: str, additional_headers: Dict[str, Optional[str]]
+    uri: str,
+    additional_headers: Dict[str, Optional[str]],
+    open_timeout: Optional[float] = 10.0,
 ) -> Any:
     """Open a websocket connection using whichever ``websockets`` API is
     available. Returns the underlying ``Connect`` awaitable so callers may
@@ -68,8 +87,13 @@ def websocket_connect_async(
     returned by ``_build_headers``; an ``Authorization`` value of ``None``
     (no credentials configured) is forwarded to the underlying websockets
     library so the misconfiguration surfaces at the handshake layer.
+
+    ``open_timeout`` is websockets' own handshake timeout; callers pass their
+    ``connect_timeout`` so the library's default does not cap it.
     """
-    return _ws_connect(uri, **{_WS_HEADER_KW: additional_headers})
+    return _ws_connect(
+        uri, open_timeout=open_timeout, **{_WS_HEADER_KW: additional_headers}
+    )
 
 
 class AsyncRealTimeTranscriber(_BaseStreamingClient):
@@ -162,16 +186,24 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
         for attempt in range(options.max_connection_retries + 1):
             try:
                 self._websocket = await asyncio.wait_for(
-                    websocket_connect_async(uri, additional_headers=headers),
+                    websocket_connect_async(
+                        uri,
+                        additional_headers=headers,
+                        open_timeout=options.connect_timeout,
+                    ),
                     timeout=options.connect_timeout,
                 )
                 break
-            except websockets.exceptions.InvalidStatus as exc:
+            except _WS_REJECTIONS as exc:
                 # HTTP-level rejection (auth, quota, bad request): a retry would
-                # hit the same response, so fail fast.
-                status_code = getattr(
-                    getattr(exc, "response", None), "status_code", None
-                )
+                # hit the same response, so fail fast. The legacy client's
+                # InvalidStatusCode carries ``status_code``; InvalidStatus
+                # carries the ``response``.
+                status_code = getattr(exc, "status_code", None)
+                if status_code is None:
+                    status_code = getattr(
+                        getattr(exc, "response", None), "status_code", None
+                    )
                 await self._report_connection_closed(
                     RealTimeError(
                         message=f"WebSocket handshake rejected (HTTP {status_code})",
@@ -373,14 +405,20 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
                 else:
                     raise ValueError(f"Attempted to send invalid message: {type(data)}")
             except websockets.exceptions.ConnectionClosed as exc:
-                # Dispatch the close directly from the write task. The read
-                # task may short-circuit on ``_stop_event`` at the top of its
-                # loop (e.g. while a buffered message was processed between
-                # ``recv()`` calls) and never observe the close in ``recv()``,
-                # so the write task can't rely on it to dispatch.
-                # ``_report_connection_closed`` is idempotent — its flag check
-                # + set is synchronous (no ``await`` between them), so if the
-                # read task also raises ``ConnectionClosed`` it'll be a no-op.
+                # While the read task is still reading, leave the close to it:
+                # ``recv()`` returns the frames received before the close (a
+                # final Turn, the server's Error) and then raises the close.
+                # Once stop is set the read task may exit at the top of its
+                # loop without another ``recv()``, so dispatch here.
+                # ``_report_connection_closed`` is idempotent, so a close the
+                # read task also observes is reported once.
+                read_task = self._read_task
+                if (
+                    read_task is not None
+                    and not read_task.done()
+                    and not self._stop_event.is_set()
+                ):
+                    return
                 await self._report_connection_closed(exc)
                 return
 

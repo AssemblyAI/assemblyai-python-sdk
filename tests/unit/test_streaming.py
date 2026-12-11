@@ -2066,6 +2066,76 @@ def test_write_thread_close_is_drained_by_read_thread(mocker: MockFixture):
     client.disconnect()
 
 
+def _turn_json(order: int, text: str) -> str:
+    return json.dumps(
+        {
+            "type": "Turn",
+            "turn_order": order,
+            "turn_is_formatted": True,
+            "end_of_turn": True,
+            "transcript": text,
+            "end_of_turn_confidence": 0.9,
+            "words": [],
+        }
+    )
+
+
+def test_final_turn_and_error_frame_survive_a_write_side_close(mocker: MockFixture):
+    # Given: the server sends Turn 0, Turn 1, an Error frame and its close, and
+    # the write thread sees the close while the Turn 0 handler is still running
+    close_exc = ConnectionClosed(
+        rcvd=Close(1011, "See Error message for details"), sent=None
+    )
+    error_json = json.dumps(
+        {
+            "type": "Error",
+            "error_code": 1011,
+            "error": "Transcription worker lost; please reconnect",
+        }
+    )
+    fake_ws = _FakeWebSocket(
+        recv_script=[
+            _turn_json(0, "first turn"),
+            _turn_json(1, "second turn"),
+            error_json,
+            close_exc,
+        ],
+        send_raises=close_exc,
+    )
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect",
+        return_value=fake_ws,
+    )
+    events = []
+    client = StreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+
+    def on_turn(_client, turn):
+        events.append(f"Turn {turn.turn_order}")
+        if turn.turn_order == 0:
+            client._write_thread.join(timeout=2.0)
+
+    client.on(StreamingEvents.Turn, on_turn)
+    client.on(
+        StreamingEvents.Error, lambda _client, e: events.append(f"Error {e.code}: {e}")
+    )
+
+    # When: the client connects with audio queued for the write thread
+    _connect_and_wait(client, _default_params(), seed_chunks=[bytes(320)])
+
+    # Then: the final Turn is delivered and on_error carries the Error frame's
+    # message rather than the close reason
+    assert not client._write_thread.is_alive()
+    assert events == [
+        "Turn 0",
+        "Turn 1",
+        "Error 1011: Transcription worker lost; please reconnect",
+    ]
+
+    client.disconnect()
+
+
 def test_server_error_without_trailing_close_exits_read_loop(mocker: MockFixture):
     # Given: server sends an Error frame and then nothing (no close). Without
     # _report_server_error setting _stop_event, the read loop would call
