@@ -7,6 +7,7 @@ is never retried.
 
 import time
 from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
 
 import httpx
 import pytest
@@ -24,7 +25,7 @@ class Recorder:
     """Stands in for the `time`/`asyncio` sleep, recording rather than waiting."""
 
     def __init__(self) -> None:
-        self.delays = []
+        self.delays: List[float] = []
 
     def sleep(self, seconds: float) -> None:
         self.delays.append(seconds)
@@ -88,12 +89,12 @@ def mock_poll(
     httpx_mock: HTTPXMock,
     transcript_id: str,
     *,
-    json: dict = None,
+    json: Optional[dict] = None,
     status_code: int = 200,
-    text: str = None,
-    headers: dict = None,
+    text: Optional[str] = None,
+    headers: Optional[dict] = None,
 ) -> None:
-    kwargs = {}
+    kwargs: Dict[str, Any] = {}
     if json is not None:
         kwargs["json"] = json
     if text is not None:
@@ -182,7 +183,9 @@ def test_sync_raises_with_the_transcript_id_after_n_plus_one_failures(
 
     # When waiting on the transcript
     with pytest.raises(aai.TranscriptError) as exc_info:
-        sync_transcript(settings(poll_max_consecutive_errors=2), "retry-id").wait_for_completion()
+        sync_transcript(
+            settings(poll_max_consecutive_errors=2), "retry-id"
+        ).wait_for_completion()
 
     # Then it gives up after 2 retries (3 GETs) naming the transcript
     error = exc_info.value
@@ -302,9 +305,7 @@ async def test_async_retries_a_503_and_returns_the_transcript(httpx_mock: HTTPXM
     async with aai.AsyncClient(settings=settings()) as client:
         result = aai.AsyncTranscript.from_response(
             client=client,
-            response=aai.types.TranscriptResponse(
-                **processing_response("retry-id")
-            ),
+            response=aai.types.TranscriptResponse(**processing_response("retry-id")),
         )
         await result.wait_for_completion()
 
@@ -323,9 +324,7 @@ async def test_async_retries_a_read_timeout(httpx_mock: HTTPXMock):
     async with aai.AsyncClient(settings=settings()) as client:
         result = aai.AsyncTranscript.from_response(
             client=client,
-            response=aai.types.TranscriptResponse(
-                **processing_response("retry-id")
-            ),
+            response=aai.types.TranscriptResponse(**processing_response("retry-id")),
         )
         await result.wait_for_completion()
 
@@ -356,9 +355,7 @@ async def test_async_honors_retry_after(httpx_mock: HTTPXMock, monkeypatch):
     async with aai.AsyncClient(settings=settings()) as client:
         result = aai.AsyncTranscript.from_response(
             client=client,
-            response=aai.types.TranscriptResponse(
-                **processing_response("retry-id")
-            ),
+            response=aai.types.TranscriptResponse(**processing_response("retry-id")),
         )
         await result.wait_for_completion()
 
@@ -381,9 +378,7 @@ async def test_async_raises_with_the_transcript_id_after_n_plus_one_failures(
     ) as client:
         result = aai.AsyncTranscript.from_response(
             client=client,
-            response=aai.types.TranscriptResponse(
-                **processing_response("retry-id")
-            ),
+            response=aai.types.TranscriptResponse(**processing_response("retry-id")),
         )
         with pytest.raises(aai.TranscriptError) as exc_info:
             await result.wait_for_completion()
@@ -395,6 +390,50 @@ async def test_async_raises_with_the_transcript_id_after_n_plus_one_failures(
     assert "retry-id" in str(error)
     assert "fetch it later by id" in str(error)
     assert len(httpx_mock.get_requests()) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_consecutive_errors", [5, 0])
+async def test_async_a_concurrent_result_wins_over_a_failing_poll(
+    httpx_mock: HTTPXMock,
+    monkeypatch,
+    max_consecutive_errors: int,
+):
+    # Given another waiter has already fetched a terminal result — it holds
+    # this same object — and the poll this waiter is making now fails
+    # transiently. (The mock answers instantly, so the other waiter is
+    # simulated by having finished before this one polls.)
+    mock_poll(httpx_mock, "retry-id", status_code=503, text="unavailable")
+    recorder = Recorder()
+    monkeypatch.setattr(
+        async_transcript,
+        "asyncio",
+        SimpleNamespace(sleep=recorder.async_sleep),
+    )
+    finished_elsewhere = aai.types.TranscriptResponse(
+        **completed_response("retry-id")
+    )
+    finished_elsewhere.text = "finished by the other waiter"
+
+    async with aai.AsyncClient(
+        settings=settings(poll_max_consecutive_errors=max_consecutive_errors)
+    ) as client:
+        result = aai.AsyncTranscript.from_response(
+            client=client,
+            response=aai.types.TranscriptResponse(**processing_response("retry-id")),
+        )
+        result._transcript = finished_elsewhere
+
+        # When waiting on it
+        returned = await result.wait_for_completion()
+
+    # Then the finished result is returned as-is: not retried (one GET, no
+    # sleep) and, with retries off, not reported as an exhausted failure either
+    assert returned is result
+    assert returned.status == aai.TranscriptStatus.completed
+    assert returned.text == "finished by the other waiter"
+    assert recorder.delays == []
+    assert len(httpx_mock.get_requests()) == 1
 
 
 @pytest.mark.asyncio
@@ -414,9 +453,7 @@ async def test_async_resets_the_error_count_after_a_successful_poll(
     ) as client:
         result = aai.AsyncTranscript.from_response(
             client=client,
-            response=aai.types.TranscriptResponse(
-                **processing_response("retry-id")
-            ),
+            response=aai.types.TranscriptResponse(**processing_response("retry-id")),
         )
         await result.wait_for_completion()
 
@@ -439,9 +476,7 @@ async def test_async_does_not_retry_a_permanent_error(
     async with aai.AsyncClient(settings=settings()) as client:
         result = aai.AsyncTranscript.from_response(
             client=client,
-            response=aai.types.TranscriptResponse(
-                **processing_response("retry-id")
-            ),
+            response=aai.types.TranscriptResponse(**processing_response("retry-id")),
         )
         with pytest.raises(aai.TranscriptError) as exc_info:
             await result.wait_for_completion()
@@ -472,9 +507,7 @@ async def test_async_poll_timeout_still_bounds_a_retry_loop(
     async with aai.AsyncClient(settings=settings(polling_interval=2.0)) as client:
         result = aai.AsyncTranscript.from_response(
             client=client,
-            response=aai.types.TranscriptResponse(
-                **processing_response("retry-id")
-            ),
+            response=aai.types.TranscriptResponse(**processing_response("retry-id")),
         )
         with pytest.raises(aai.TranscriptError, match="did not finish"):
             await result.wait_for_completion(poll_timeout=0.1)
@@ -497,9 +530,7 @@ async def test_async_max_consecutive_errors_zero_aborts_on_the_first_failure(
     ) as client:
         result = aai.AsyncTranscript.from_response(
             client=client,
-            response=aai.types.TranscriptResponse(
-                **processing_response("retry-id")
-            ),
+            response=aai.types.TranscriptResponse(**processing_response("retry-id")),
         )
         with pytest.raises(aai.TranscriptError) as exc_info:
             await result.wait_for_completion()
@@ -561,9 +592,7 @@ def test_poll_retry_delay_honors_retry_after_up_to_the_cap():
     settings = aai.Settings(api_key="test", poll_retry_backoff_cap=30.0)
 
     assert (
-        _base.poll_retry_delay(
-            settings=settings, consecutive_errors=1, retry_after=7.0
-        )
+        _base.poll_retry_delay(settings=settings, consecutive_errors=1, retry_after=7.0)
         == 7.0
     )
     assert (
