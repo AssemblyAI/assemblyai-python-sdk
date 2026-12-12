@@ -7,6 +7,7 @@ from typing import Optional
 from urllib.parse import urlencode
 
 import pytest
+from pytest_httpx import HTTPXMock
 from pytest_mock import MockFixture
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.frames import Close
@@ -32,10 +33,12 @@ from assemblyai.streaming.v3 import (
 )
 from assemblyai.streaming.v3._base import _build_uri, _dump_model_json
 from assemblyai.streaming.v3.models import (
+    ErrorEvent,
     HeartbeatEvent,
     KeepAlive,
     SilenceEvent,
     TerminateSession,
+    TerminationEvent,
     UpdateConfiguration,
 )
 
@@ -750,6 +753,27 @@ def test_api_host_defaults_to_wss_when_scheme_missing(mocker: MockFixture):
     client.connect(params)
 
     assert actual_url.startswith("wss://api.example.com/v3/ws?")
+
+
+@pytest.mark.parametrize(
+    "api_host, expected_url",
+    [
+        ("api.example.com", "https://api.example.com/v3/token?expires_in_seconds=60"),
+        (
+            "wss://api.example.com",
+            "https://api.example.com/v3/token?expires_in_seconds=60",
+        ),
+        ("ws://127.0.0.1:8080", "http://127.0.0.1:8080/v3/token?expires_in_seconds=60"),
+    ],
+)
+def test_create_temporary_token_derives_http_scheme_from_api_host(
+    httpx_mock: HTTPXMock, api_host: str, expected_url: str
+):
+    httpx_mock.add_response(json={"token": "tmp-tok"})
+    client = StreamingClient(StreamingClientOptions(api_key="test", api_host=api_host))
+
+    assert client.create_temporary_token(expires_in_seconds=60) == "tmp-tok"
+    assert str(httpx_mock.get_request().url) == expected_url
 
 
 def test_deprecated_min_turn_silence_is_normalized(mocker: MockFixture):
@@ -1868,6 +1892,44 @@ def test_handler_exception_does_not_block_shutdown(mocker: MockFixture):
     client.disconnect(terminate=True)
 
 
+@pytest.mark.parametrize(
+    "code, reason, expected_message, expected_reason",
+    [
+        (
+            3006,
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Input validation error: Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+        ),
+        (3006, "", "Input validation error", None),
+        (1008, "Invalid API key", "Invalid API key", "Invalid API key"),
+    ],
+)
+def test_close_error_keeps_the_server_close_reason(
+    mocker: MockFixture, code, reason, expected_message, expected_reason
+):
+    close_exc = ConnectionClosed(rcvd=Close(code, reason), sent=None)
+    fake_ws = _FakeWebSocket(recv_script=[close_exc], send_raises=close_exc)
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect",
+        return_value=fake_ws,
+    )
+    received = []
+
+    client = StreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    client.on(StreamingEvents.Error, lambda _client, err: received.append(err))
+    _connect_and_wait(client, _default_params())
+
+    assert len(received) == 1
+    assert str(received[0]) == expected_message
+    assert received[0].code == code
+    assert received[0].reason == expected_reason
+
+    client.disconnect()
+
+
 def test_invalid_status_401_during_connect(mocker: MockFixture):
     # Given: websocket_connect raises InvalidStatus carrying an HTTP 401 response
     response = SimpleNamespace(status_code=401)
@@ -2024,6 +2086,76 @@ def test_write_thread_close_is_drained_by_read_thread(mocker: MockFixture):
         f"expected exactly 1 error from drained pending close, got: {received}"
     )
     assert received[0].code == 1011
+
+    client.disconnect()
+
+
+def _turn_json(order: int, text: str) -> str:
+    return json.dumps(
+        {
+            "type": "Turn",
+            "turn_order": order,
+            "turn_is_formatted": True,
+            "end_of_turn": True,
+            "transcript": text,
+            "end_of_turn_confidence": 0.9,
+            "words": [],
+        }
+    )
+
+
+def test_final_turn_and_error_frame_survive_a_write_side_close(mocker: MockFixture):
+    # Given: the server sends Turn 0, Turn 1, an Error frame and its close, and
+    # the write thread sees the close while the Turn 0 handler is still running
+    close_exc = ConnectionClosed(
+        rcvd=Close(1011, "See Error message for details"), sent=None
+    )
+    error_json = json.dumps(
+        {
+            "type": "Error",
+            "error_code": 1011,
+            "error": "Transcription worker lost; please reconnect",
+        }
+    )
+    fake_ws = _FakeWebSocket(
+        recv_script=[
+            _turn_json(0, "first turn"),
+            _turn_json(1, "second turn"),
+            error_json,
+            close_exc,
+        ],
+        send_raises=close_exc,
+    )
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect",
+        return_value=fake_ws,
+    )
+    events = []
+    client = StreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+
+    def on_turn(_client, turn):
+        events.append(f"Turn {turn.turn_order}")
+        if turn.turn_order == 0:
+            client._write_thread.join(timeout=2.0)
+
+    client.on(StreamingEvents.Turn, on_turn)
+    client.on(
+        StreamingEvents.Error, lambda _client, e: events.append(f"Error {e.code}: {e}")
+    )
+
+    # When: the client connects with audio queued for the write thread
+    _connect_and_wait(client, _default_params(), seed_chunks=[bytes(320)])
+
+    # Then: the final Turn is delivered and on_error carries the Error frame's
+    # message rather than the close reason
+    assert not client._write_thread.is_alive()
+    assert events == [
+        "Turn 0",
+        "Turn 1",
+        "Error 1011: Transcription worker lost; please reconnect",
+    ]
 
     client.disconnect()
 
@@ -2241,6 +2373,233 @@ def test_warning_handler_exception_does_not_kill_read_thread(mocker: MockFixture
     assert errors_received == []
     assert client._stop_event.is_set()
     assert not client._read_thread.is_alive()
+
+    client.disconnect()
+
+
+_VALID_TURN = {
+    "type": "Turn",
+    "turn_order": 2,
+    "turn_is_formatted": True,
+    "end_of_turn": True,
+    "transcript": "after",
+    "end_of_turn_confidence": 0.9,
+    "words": [],
+}
+_TERMINATION = {
+    "type": "Termination",
+    "audio_duration_seconds": 1,
+    "session_duration_seconds": 1,
+}
+_BASE_LOGGER = "assemblyai.streaming.v3._base"
+
+# Frames the client cannot read. Each one used to raise out of the read loop.
+_UNREADABLE_FRAMES = {
+    # A Turn the model rejects: null where a number is required.
+    "turn-null-field": json.dumps(
+        {**_VALID_TURN, "turn_order": 1, "end_of_turn_confidence": None}
+    ),
+    # A Begin without its required fields.
+    "begin-missing-fields": json.dumps({"type": "Begin"}),
+    # Valid JSON that is not an object.
+    "json-array": "[]",
+    "json-string": '"text"',
+    "json-number": "42",
+    "json-null": "null",
+    # A binary frame that is not UTF-8.
+    "binary-not-utf8": b"\x80\x81",
+    # JSON nested deeper than the decoder allows (RecursionError).
+    "json-nested-too-deep": "[" * 100_000 + "0" + "]" * 100_000,
+}
+
+
+@pytest.mark.parametrize(
+    "frame", _UNREADABLE_FRAMES.values(), ids=_UNREADABLE_FRAMES.keys()
+)
+def test_read_event_skips_unreadable_frame(caplog: pytest.LogCaptureFixture, frame):
+    # When: the shared reader gets a frame it cannot read
+    with caplog.at_level(logging.WARNING, logger=_BASE_LOGGER):
+        message = StreamingClient._read_event(frame)
+
+    # Then: it returns nothing to dispatch and logs one warning, without raising
+    assert message is None
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+
+
+def test_read_event_skips_message_when_parser_raises_another_error(
+    mocker: MockFixture, caplog: pytest.LogCaptureFixture
+):
+    # Given: a parser failure that is not a ValidationError. pydantic v1 lets
+    # some conversion errors through, e.g. OverflowError for a float field.
+    mocker.patch.object(
+        StreamingClient,
+        "_parse_message",
+        side_effect=OverflowError("int too large to convert to float"),
+    )
+
+    # When
+    with caplog.at_level(logging.WARNING, logger=_BASE_LOGGER):
+        message = StreamingClient._read_event(json.dumps(_VALID_TURN))
+
+    # Then: the message is skipped with a warning that names the error
+    assert message is None
+    assert "OverflowError" in caplog.text
+
+
+def test_read_event_warning_leaves_out_message_contents(
+    caplog: pytest.LogCaptureFixture,
+):
+    # Given: a Turn with fields missing. pydantic v2 puts the rejected input,
+    # here the transcript, in the text of its ValidationError.
+    frame = json.dumps({"type": "Turn", "transcript": "PRIVATE-TRANSCRIPT-TEXT"})
+
+    # When
+    with caplog.at_level(logging.WARNING, logger=_BASE_LOGGER):
+        message = StreamingClient._read_event(frame)
+
+    # Then: the warning names the message type and the fields, not the contents
+    assert message is None
+    assert "Failed to parse Turn message" in caplog.text
+    assert "turn_order" in caplog.text
+    assert "PRIVATE-TRANSCRIPT-TEXT" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "payload, expected_error, expected_code",
+    [
+        # The auxiliary code is unreadable; the message itself is kept.
+        (
+            {"type": "Error", "error": "quota exceeded", "error_code": "unknown"},
+            "quota exceeded",
+            None,
+        ),
+        # The message is unreadable; the code is kept.
+        (
+            {"type": "Error", "error": {"detail": "x"}, "error_code": 4002},
+            "The server reported an error the client could not read",
+            4002,
+        ),
+        # Nothing readable but the type.
+        (
+            {"type": "Error"},
+            "The server reported an error the client could not read",
+            None,
+        ),
+        # The untyped error envelope.
+        (
+            {"error": ["x"]},
+            "The server reported an error the client could not read",
+            None,
+        ),
+    ],
+    ids=["bad-code", "bad-message", "type-only", "untyped-envelope"],
+)
+def test_read_event_keeps_error_message_that_fails_to_parse(
+    payload, expected_error, expected_code
+):
+    # When: an Error message fails validation
+    message = StreamingClient._read_event(json.dumps(payload))
+
+    # Then: it still comes back as an ErrorEvent, so the session ends with it
+    assert isinstance(message, ErrorEvent)
+    assert message.error == expected_error
+    assert message.error_code == expected_code
+
+
+def test_read_event_keeps_termination_message_that_fails_to_parse():
+    # When: a Termination message fails validation on one of its durations
+    message = StreamingClient._read_event(
+        json.dumps(
+            {
+                "type": "Termination",
+                "audio_duration_seconds": "invalid",
+                "session_duration_seconds": 13,
+            }
+        )
+    )
+
+    # Then: it still comes back as a TerminationEvent, with the duration that
+    # could be read and without the one that could not
+    assert isinstance(message, TerminationEvent)
+    assert message.audio_duration_seconds is None
+    assert message.session_duration_seconds == 13
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        _UNREADABLE_FRAMES["turn-null-field"],
+        _UNREADABLE_FRAMES["json-array"],
+        _UNREADABLE_FRAMES["binary-not-utf8"],
+    ],
+    ids=["turn-null-field", "json-array", "binary-not-utf8"],
+)
+def test_unreadable_message_does_not_kill_read_thread(mocker: MockFixture, frame):
+    # Given: one message the client cannot read, followed by a valid Turn and
+    # a Termination event. If the failure escapes the read loop, the read
+    # thread dies before the later messages and nothing reports it.
+    fake_ws = _FakeWebSocket(
+        recv_script=[frame, json.dumps(_VALID_TURN), json.dumps(_TERMINATION)]
+    )
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect",
+        return_value=fake_ws,
+    )
+    turns = []
+    terminations = []
+    errors = []
+
+    client = StreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    client.on(StreamingEvents.Turn, lambda c, e: turns.append(e.transcript))
+    client.on(StreamingEvents.Termination, lambda c, e: terminations.append(e))
+    client.on(StreamingEvents.Error, lambda c, e: errors.append(e))
+
+    # When: connect; the read thread meets the unreadable message first
+    _connect_and_wait(client, _default_params())
+
+    # Then: the read thread skipped it and delivered the Turn and the
+    # Termination that followed.
+    assert turns == ["after"]
+    assert len(terminations) == 1
+    assert errors == []
+    assert client._stop_event.is_set()
+    assert not client._read_thread.is_alive()
+
+    client.disconnect()
+
+
+def test_error_message_that_fails_to_parse_still_ends_session(mocker: MockFixture):
+    # Given: an Error message with an unreadable code, and a server that does
+    # not close the socket after it. Skipping the message would leave the
+    # session open with the failure unreported.
+    fake_ws = _FakeWebSocket(
+        recv_script=[
+            json.dumps(
+                {"type": "Error", "error": "quota exceeded", "error_code": "unknown"}
+            )
+        ]
+    )
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect",
+        return_value=fake_ws,
+    )
+    errors = []
+
+    client = StreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    client.on(StreamingEvents.Error, lambda c, e: errors.append(e))
+
+    # When
+    _connect_and_wait(client, _default_params())
+
+    # Then: the error reached the handler and the session was torn down
+    assert [(str(e), e.code) for e in errors] == [("quota exceeded", None)]
+    assert client._stop_event.is_set()
+    assert not client._read_thread.is_alive()
+    assert fake_ws.close_call_count >= 1
 
     client.disconnect()
 

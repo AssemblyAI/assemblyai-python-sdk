@@ -785,7 +785,7 @@ if result.llm_error:
     print("LLM pass failed:", result.llm_error)
 ```
 
-The instruction is capped at 2048 characters.
+The instruction has no length cap of its own; the service limits only the size of the whole config, and a config it rejects raises `DictationError`.
 
 `rewrite_mode` picks the model tier that runs the rewrite. `fast` is the default; `smart` follows detailed formatting instructions more reliably, at higher latency:
 
@@ -795,6 +795,43 @@ config = aai.DictationConfig(
     rewrite_mode=aai.DictationRewriteMode.smart,
 )
 ```
+
+</details>
+
+<details>
+  <summary>Send your own LLM request</summary>
+
+Set `llm` instead of `llm_instruction` to send an LLM Gateway chat completions request of your own for the rewrite. Write `messages` or `prompt` yourself and put `{{turn}}` where the transcript goes. The model's output comes back in `llm_response`, like any other rewrite:
+
+```python
+import assemblyai as aai
+
+aai.settings.api_key = "<YOUR_API_KEY>"
+
+config = aai.DictationConfig(
+    llm={
+        "model": "gemma-4-31b",
+        "messages": [
+            {"role": "system", "content": "Rewrite the dictated note as a short, formal email."},
+            {"role": "user", "content": "{{turn}}"},
+        ],
+        "max_tokens": 1024,
+    }
+)
+
+result = aai.DictationTranscriber().transcribe_live("./note.wav", config=config)
+print(result.final_text)
+```
+
+To keep the prompt off the device, save it in your account and send only its name in `aai_prompt`. Dictation passes the transcript as `{{ text }}`, and `prompt_replacements` fills your own tags:
+
+```python
+config = aai.DictationConfig(
+    llm={"aai_prompt": "dictation-email", "prompt_replacements": {"signoff": "Best, Sam"}}
+)
+```
+
+`llm` takes a dict or an `aai.DictationLLMRequest`, and rejects fields Dictation does not accept, such as `tools` or `stream`. The config is rejected before anything is sent when you set both `llm` and `llm_instruction`, set `max_tokens` or `max_completion_tokens` above 8192, or add any field or `rewrite_mode` to a saved prompt (only `prompt_replacements` may go with `aai_prompt`, and it can't set `text` or `transcript`).
 
 </details>
 
@@ -817,7 +854,7 @@ config = aai.DictationConfig(
 result = aai.DictationTranscriber().transcribe_live("./note.wav", config=config)
 ```
 
-`stt_prompt` describes the situation the audio was recorded in and steers the decoder as it writes the transcript; `llm_instruction` reshapes that transcript afterwards. `sample_rate` and `channels` are required only for raw PCM; WAV carries them in its own header. A config passed to `transcribe_live()` or `open_live()` overrides the transcriber's default config for that call. `DictationConfig` rejects unknown fields, so a typo or a sync-only option surfaces as a validation error instead of a setting that quietly does nothing.
+`stt_prompt` describes the situation the audio was recorded in and steers the decoder as it writes the transcript; `llm_instruction` (or your own `llm` request, never both) reshapes that transcript afterwards. `sample_rate` and `channels` are required only for raw PCM; WAV carries them in its own header. A config passed to `transcribe_live()` or `open_live()` overrides the transcriber's default config for that call. `DictationConfig` rejects unknown fields, so a typo or a sync-only option surfaces as a validation error instead of a setting that quietly does nothing.
 
 </details>
 
@@ -1661,7 +1698,8 @@ stream = gateway.chat.completions.create(
 )
 
 for chunk in stream:
-    if chunk.choices[0].delta.content:
+    # The final usage chunk can arrive with an empty `choices` list
+    if chunk.choices and chunk.choices[0].delta.content:
         print(chunk.choices[0].delta.content, end="")
 ```
 
@@ -1782,7 +1820,8 @@ async def main():
             stream=True,
         )
         async for chunk in stream:
-            print(chunk.choices[0].delta.content or "", end="")
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
 
 asyncio.run(main())
 ```
@@ -1815,7 +1854,7 @@ except aai.LLMGatewayError as error:
 - `.request_id` — for support correlation
 - `.errors` — validation messages when the server sent any (e.g. a failed `understanding.validate()`), `None` otherwise
 
-For a stream, only a failure before the first byte raises; a mid-stream failure truncates the iterator.
+A stream sends its request when iteration starts, so for a stream the iteration raises the error: before the first chunk if the request is refused, or after the chunks already received if the body is cut mid-stream (retry the request then).
 
 </details>
 
@@ -2010,6 +2049,8 @@ asyncio.run(main())
 
 Server-side errors arrive on the `Error` event rather than being raised. The handler receives a `RealTimeError` (an `Exception` subclass) with `.code: int | None` — **not** the wire `ErrorEvent` class.
 
+When the error comes from the server closing the connection, `.reason` holds the close reason the server sent (`None` if it sent none), and `str(error)` includes it after the `RealTimeErrorCodes` text.
+
 `RealTimeErrorCodes` is a `dict[int, str]` mapping wire codes to human-readable messages. Use `.get(...)` for lookup:
 
 ```python
@@ -2117,10 +2158,12 @@ aai.settings.poll_max_consecutive_errors = 5
 aai.settings.poll_retry_backoff_base = 2.0
 aai.settings.poll_retry_backoff_cap = 60.0
 
-# Per-operation timeouts for the sync API: transcribe() (default 60.0) and
-# transcribe_live() (default 180.0). Like every httpx timeout these bound each
-# socket operation, not the request end to end, so the live value does not
-# need to cover the length of the recording.
+# Per-operation timeouts for the sync API. transcribe(), transcribe_live() and
+# open_live() send the audio over the same streamed connection and all use
+# sync_live_http_timeout (default 180.0); sync_http_timeout (default 60.0) only
+# bounds warm(), which caps it at 10 seconds. Like every httpx timeout these
+# bound each socket operation, not the request end to end, so the live value
+# does not need to cover the length of the recording.
 aai.settings.sync_http_timeout = 60.0
 aai.settings.sync_live_http_timeout = 180.0
 
@@ -2260,7 +2303,7 @@ All custom SDK exceptions inherit from `aai.AssemblyAIError`, except the streami
 | `assemblyai.types.RedactedAudioIncompleteError` | Raised when requesting redacted audio before processing completes. | `status_code: Optional[int]` |
 | `assemblyai.types.RedactedAudioExpiredError` | Raised when requesting redacted audio that has expired and is no longer available. | `status_code: Optional[int]` |
 | `assemblyai.types.RedactedAudioUnavailableError` | Raised when requesting redacted audio that is unavailable at the given URL. | `status_code: Optional[int]` |
-| `aai.streaming.v3.RealTimeError` *(alias `StreamingError`)* | Dispatched via the `RealTimeEvents.Error` event during WebSocket streaming. | `code: Optional[int]` |
+| `aai.streaming.v3.RealTimeError` *(alias `StreamingError`)* | Dispatched via the `RealTimeEvents.Error` event during WebSocket streaming. | `code: Optional[int]`, `reason: Optional[str]` |
 
 ### Catching Specific Exceptions
 

@@ -157,10 +157,10 @@ class Settings(BaseSettings):
     "The base URL for the synchronous transcription API (used by `SyncTranscriber`)"
 
     sync_http_timeout: float = 60.0
-    "The HTTP timeout for synchronous transcription requests. Kept above the server's 30s deadline so the client doesn't race it."
+    "The HTTP timeout for `SyncTranscriber.warm()` and `AsyncSyncTranscriber.warm()`, which cap it at 10 seconds. Transcription requests use `sync_live_http_timeout`."
 
     sync_live_http_timeout: float = 180.0
-    "The HTTP timeout for streamed synchronous transcription requests (`transcribe_live`). Like every httpx timeout it bounds each socket operation, not the request as a whole: connecting, each write of a chunk, and each read while waiting for the response after the last byte. Time spent waiting on the caller's producer is not counted, so it need not cover the recording. The sync API caps audio at 120 seconds and independently aborts an upload that goes silent."
+    "The HTTP timeout for synchronous transcription requests: `transcribe()`, `transcribe_live()` and `open_live()` sessions, which all send the audio over the same streamed connection. Like every httpx timeout it bounds each socket operation, not the request as a whole: connecting, each write of a chunk, and each read while waiting for the response after the last byte. Time spent waiting on the caller's producer is not counted, so it need not cover the recording. The sync API caps audio at 120 seconds and independently aborts an upload that goes silent."
 
     dictation_base_url: str = "https://dictation.assemblyai.com"
     "The base URL for the Dictation API (used by `DictationTranscriber`)"
@@ -348,6 +348,10 @@ class RedactPiiAudioOptions(BaseModel):
     override_audio_redaction_method: Optional[PIIRedactedAudioMethod] = Field(
         None,
         description="Override the default audio redaction method (beep) with an alternative (silence).",
+    )
+    return_redacted_no_speech_audio: Optional[bool] = Field(
+        None,
+        description="If True, also return a redacted audio URL for audio in which no speech is detected. By default one is returned only when speech is detected. Requires `redact_pii_audio`.",
     )
 
 
@@ -693,6 +697,10 @@ class LanguageDetectionOptions(BaseModel):
         None,
         description='Controls behavior when language confidence is below threshold. Either "error" (default) or "fallback".',
     )
+    on_no_speech_detected: Optional[str] = Field(
+        None,
+        description='Controls behavior when no speech is detected in the audio. Either "error" (default), which fails the transcript, or "fallback", which completes it with an empty text and the `fallback_language`. "fallback" requires `fallback_language` to be a specific language code.',
+    )
     swiss_german: Optional[bool] = Field(
         None,
         description="If True, route German language requests as Swiss German audio. Only applies when language_detection is enabled and German is detected.",
@@ -1019,6 +1027,10 @@ class SpeakerOptions(BaseModel):
         None,
         description="Diarization method for long files. Options: standard (default), experimental",
     )
+    include_speaker_confidence: Optional[bool] = Field(
+        None,
+        description="If True, the response includes a `speaker_confidence` for each word and each utterance",
+    )
 
     if pydantic_v2:
 
@@ -1100,6 +1112,8 @@ class RawTranscriptionConfig(BaseModel):
     "The replacement logic for detected PII."
     redact_pii_return_unredacted: Optional[bool] = None
     "If `redact_pii` is enabled, also return the unredacted text/words/utterances alongside the redacted fields."
+    redact_static_entities: Optional[Dict[str, List[str]]] = None
+    "A map of redaction label to the exact terms to redact under it, on top of the PII policies. Requires `redact_pii`."
 
     speaker_labels: Optional[bool] = None
     "Enable Speaker Diarization."
@@ -1283,6 +1297,7 @@ class TranscriptionConfig:
             Union[SpeechUnderstandingRequest, Dict[str, Any]]
         ] = None,
         domain: Optional[str] = None,
+        redact_static_entities: Optional[Dict[str, List[str]]] = None,
     ) -> None:
         """
         Args:
@@ -1332,6 +1347,7 @@ class TranscriptionConfig:
             remove_audio_tags: When set to 'all', removes all bracketed audio/speaker tags from the transcript. Only supported for Universal-3 Pro.
             keyterms_prompt_options: Options for controlling keyterms boosting behavior when using `keyterms_prompt`.
             domain: The domain to use for the transcription (e.g. 'medical-v1').
+            redact_static_entities: A map of redaction label to the exact terms to redact under it (e.g. `{"INTERNAL_TOOL": ["Bearclaw"]}`), on top of the PII policies. Requires `redact_pii=True`.
         """
         self._raw_transcription_config = (
             raw_transcription_config
@@ -1365,6 +1381,7 @@ class TranscriptionConfig:
             redact_pii_policies,
             redact_pii_sub,
             redact_pii_return_unredacted,
+            redact_static_entities,
         )
         self.set_speaker_diarization(speaker_labels, speakers_expected, speaker_options)
         self.set_content_safety(content_safety, content_safety_confidence)
@@ -1658,6 +1675,12 @@ class TranscriptionConfig:
         return self._raw_transcription_config.redact_pii_return_unredacted
 
     @property
+    def redact_static_entities(self) -> Optional[Dict[str, List[str]]]:
+        "Returns the map of redaction label to the exact terms redacted under it."
+
+        return self._raw_transcription_config.redact_static_entities
+
+    @property
     def speaker_labels(self) -> Optional[bool]:
         "Returns the status of the Speaker Diarization feature."
 
@@ -1751,7 +1774,7 @@ class TranscriptionConfig:
 
             custom_spellings[_to] = custom_spelling["from"]
 
-        return custom_spellings if custom_spelling else None
+        return custom_spellings if custom_spellings else None
 
     @property
     def disfluencies(self) -> Optional[bool]:
@@ -1979,6 +2002,8 @@ class TranscriptionConfig:
             auth_header_name: The name of the header that is sent when the `url` is being called.
             auth_header_value: The value of the `auth_header_name` that is sent when the `url` is being called.
 
+        The auth header is only set when both `auth_header_name` and `auth_header_value`
+        are given. Otherwise any previously set auth header is removed.
         """
 
         if url is None:
@@ -1992,6 +2017,9 @@ class TranscriptionConfig:
         if auth_header_name and auth_header_value:
             self._raw_transcription_config.webhook_auth_header_name = auth_header_name
             self._raw_transcription_config.webhook_auth_header_value = auth_header_value
+        else:
+            self._raw_transcription_config.webhook_auth_header_name = None
+            self._raw_transcription_config.webhook_auth_header_value = None
 
         return self
 
@@ -2060,6 +2088,7 @@ class TranscriptionConfig:
         policies: Optional[List[PIIRedactionPolicy]] = None,
         substitution: Optional[PIISubstitutionPolicy] = None,
         return_unredacted: Optional[bool] = None,
+        static_entities: Optional[Dict[str, List[str]]] = None,
     ) -> Self:
         """
         Enables Personal Identifiable Information (PII) Redaction feature.
@@ -2072,6 +2101,7 @@ class TranscriptionConfig:
             policies: A list of PII redaction policies to enable.
             substitution: The replacement logic for detected PII (`PIISubstutionPolicy.hash` by default).
             return_unredacted: Also return the unredacted text/words/utterances on the transcript response. Only valid when redaction is enabled.
+            static_entities: A map of redaction label to the exact terms to redact under it (e.g. `{"INTERNAL_TOOL": ["Bearclaw"]}`), on top of `policies`. Only valid when redaction is enabled.
         """
 
         if not enable:
@@ -2082,6 +2112,7 @@ class TranscriptionConfig:
             self._raw_transcription_config.redact_pii_policies = None
             self._raw_transcription_config.redact_pii_sub = None
             self._raw_transcription_config.redact_pii_return_unredacted = None
+            self._raw_transcription_config.redact_static_entities = None
 
             return self
 
@@ -2095,6 +2126,7 @@ class TranscriptionConfig:
         self._raw_transcription_config.redact_pii_policies = policies
         self._raw_transcription_config.redact_pii_sub = substitution
         self._raw_transcription_config.redact_pii_return_unredacted = return_unredacted
+        self._raw_transcription_config.redact_static_entities = static_entities
 
         return self
 
@@ -2182,6 +2214,7 @@ class TranscriptionConfig:
         fallback_language: Optional[str] = None,
         on_low_language_confidence: Optional[str] = None,
         localization: Optional[List[str]] = None,
+        on_no_speech_detected: Optional[str] = None,
     ) -> Self:
         """
         Enable Automatic Language Detection with optional configuration.
@@ -2193,6 +2226,7 @@ class TranscriptionConfig:
             fallback_language: The language to fallback to if detection fails.
             on_low_language_confidence: Controls behavior when language confidence is below threshold. Either "error" (default) or "fallback".
             localization: Locale codes (e.g. ["en_au"]) to render detected English in a regional spelling variant. Supported values are "en_au" and "en_uk".
+            on_no_speech_detected: Controls behavior when no speech is detected. Either "error" (default) or "fallback", which needs `fallback_language` to be a specific language code.
         """
 
         if not enable:
@@ -2211,6 +2245,7 @@ class TranscriptionConfig:
             or fallback_language
             or on_low_language_confidence
             or localization
+            or on_no_speech_detected
         ):
             self._raw_transcription_config.language_detection_options = (
                 LanguageDetectionOptions(
@@ -2218,6 +2253,7 @@ class TranscriptionConfig:
                     fallback_language=fallback_language,
                     on_low_language_confidence=on_low_language_confidence,
                     localization=localization,
+                    on_no_speech_detected=on_no_speech_detected,
                 )
             )
 
@@ -2311,6 +2347,8 @@ class Word(BaseModel):
     confidence: float
     speaker: Optional[str] = None
     channel: Optional[str] = None
+    speaker_confidence: Optional[float] = None
+    "The confidence in the speaker label, between 0 and 1. Returned for words and utterances only when `speaker_options.include_speaker_confidence` was set."
 
     # This is a workaround to address an issue where sentiment_analysis_results
     # may return contains sentiments where `start` is null.
@@ -2562,6 +2600,8 @@ class BaseTranscript(BaseModel):
     "The replacement logic for detected PII."
     redact_pii_return_unredacted: Optional[bool] = None
     "If `redact_pii` is enabled, also return the unredacted text/words/utterances alongside the redacted fields."
+    redact_static_entities: Optional[Dict[str, List[str]]] = None
+    "A map of redaction label to the exact terms to redact under it, on top of the PII policies. Requires `redact_pii`."
 
     speaker_labels: Optional[bool] = None
     "Enable Speaker Diarization."
@@ -2663,6 +2703,14 @@ class TranscriptRequest(BaseTranscript):
     """
     Transcript request schema
     """
+
+    # Forwards the fields `RawTranscriptionConfig` accepts but does not model.
+    if pydantic_v2:
+        model_config = ConfigDict(extra="allow")
+    else:
+
+        class Config:
+            extra = "allow"
 
 
 class TranscriptWarning(BaseModel):

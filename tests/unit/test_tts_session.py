@@ -364,6 +364,21 @@ def test_http_only_options_are_refused_when_the_session_is_built(server, config)
     assert not server.connect.called
 
 
+@pytest.mark.parametrize("encoding", ["mp3", aai.TTSEncoding.mp3], ids=["str", "enum"])
+def test_mp3_is_refused_when_the_session_is_built(server, encoding):
+    with pytest.raises(ValueError, match="mp3"):
+        aai.TTSSession(config=aai.TTSConfig(encoding=encoding))
+    assert not server.connect.called
+
+
+@pytest.mark.parametrize("encoding", ["pcm_s16le", "pcm_mulaw", "pcm_alaw"])
+def test_pcm_and_g711_encodings_are_what_a_session_streams(server, encoding):
+    with aai.TTSSession(config=aai.TTSConfig(encoding=encoding)):
+        pass
+    query = parse_qs(urlsplit(server.connect.call_args.args[0]).query)
+    assert query["encoding"] == [encoding]
+
+
 @pytest.mark.parametrize(
     "container", ["raw", aai.TTSContainer.raw], ids=["str", "enum"]
 )
@@ -914,6 +929,44 @@ def test_an_error_the_block_already_saw_is_not_raised_twice(server):
         except aai.TTSError as err:
             seen.append(err)
     assert len(seen) == 1  # the with block exited quietly
+
+
+@pytest.mark.parametrize(
+    "code, error",
+    [
+        pytest.param(3010, _INPUT_RATE_EXCEEDED, id="error-frame"),
+        pytest.param(1012, None, id="bare-close"),
+    ],
+)
+def test_a_send_error_caught_inside_with_is_not_raised_twice(server, code, error):
+    seen = []
+    with aai.TTSSession() as session:
+        server.close_on_next_send(code, error)
+        try:
+            session.generate("Too much, too fast.")
+        except aai.TTSError as err:
+            seen.append(err)
+    assert len(seen) == 1
+    assert seen[0] is session.error
+
+
+def test_a_send_error_a_handler_raised_still_surfaces_on_exit(server):
+    # _emit logs a handler's exception, so nothing in the block saw it.
+    sent = threading.Event()
+
+    def send_after_close(event):
+        try:
+            server.close_on_next_send(1012)
+            session.generate("late")
+        finally:
+            sent.set()
+
+    with pytest.raises(aai.TTSError) as exc_info:
+        with aai.TTSSession() as session:
+            session.on(aai.TTSEvents.FlushDone, send_after_close)
+            session.flush()
+            assert sent.wait(2)
+    assert exc_info.value.body["close_code"] == 1012
 
 
 def test_speak_splits_long_text_across_generate_frames(server):

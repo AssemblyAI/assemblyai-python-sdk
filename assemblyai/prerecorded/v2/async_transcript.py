@@ -133,7 +133,7 @@ class AsyncTranscript(_BaseTranscript):
 
         while True:
             try:
-                self._transcript = await async_api.get_transcript(
+                response = await async_api.get_transcript(
                     self._client.http_client,
                     transcript_id,
                 )
@@ -143,6 +143,16 @@ class AsyncTranscript(_BaseTranscript):
                 # retrying one would start a second billable job.
                 if not is_retryable_poll_error(error):
                     raise
+
+                # Another waiter may have finished while this request was in
+                # flight. Its returned result is this same object: keep it
+                # instead of retrying, or giving up on, a poll that is no
+                # longer needed.
+                if (
+                    self._transcript is not None
+                    and self._transcript.status in TERMINAL_STATUSES
+                ):
+                    return self
 
                 if consecutive_errors >= max_consecutive_errors:
                     raise poll_retry_exhausted_error(
@@ -189,6 +199,16 @@ class AsyncTranscript(_BaseTranscript):
                 continue
 
             consecutive_errors = 0
+
+            # Another waiter may have finished while this request was in
+            # flight. Its returned result is this same object: do not erase
+            # that terminal response with an older poll.
+            if (
+                self._transcript is not None
+                and self._transcript.status in TERMINAL_STATUSES
+            ):
+                return self
+            self._transcript = response
 
             if self._transcript.status in TERMINAL_STATUSES:
                 return self

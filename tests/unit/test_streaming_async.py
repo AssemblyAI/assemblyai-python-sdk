@@ -4,6 +4,7 @@ import logging
 from urllib.parse import urlencode
 
 import pytest
+from pytest_httpx import HTTPXMock
 from pytest_mock import MockFixture
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.frames import Close
@@ -57,6 +58,9 @@ class _FakeAsyncWebSocket:
     async def send(self, data) -> None:
         self.send_call_count += 1
         if self._send_raises is not None:
+            # As with websockets, once send() has raised the close, recv()
+            # returns the frames already received and then raises it too.
+            self.push_close(self._send_raises)
             raise self._send_raises
         self.sent.append(data)
 
@@ -653,6 +657,91 @@ async def test_warning_handler_exception_does_not_kill_read_task(mocker: MockFix
     await client.disconnect()
 
 
+_VALID_TURN = {
+    "type": "Turn",
+    "turn_order": 2,
+    "turn_is_formatted": True,
+    "end_of_turn": True,
+    "transcript": "after",
+    "end_of_turn_confidence": 0.9,
+    "words": [],
+}
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        # A Turn the model rejects: null where a number is required.
+        json.dumps({**_VALID_TURN, "turn_order": 1, "end_of_turn_confidence": None}),
+        # Valid JSON that is not an object.
+        "[]",
+        # A binary frame that is not UTF-8.
+        b"\x80\x81",
+    ],
+    ids=["turn-null-field", "json-array", "binary-not-utf8"],
+)
+async def test_unreadable_message_does_not_kill_read_task(mocker: MockFixture, frame):
+    """A message the client cannot read must not propagate out of the read
+    task; it is skipped and the next message is delivered."""
+    fake_ws = _FakeAsyncWebSocket()
+    _patch_connect(mocker, fake_ws)
+
+    turns = []
+    errors = []
+
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    client.on(StreamingEvents.Turn, lambda c, e: turns.append(e.transcript))
+    client.on(StreamingEvents.Error, lambda c, e: errors.append(e))
+    await client.connect(_default_params())
+
+    fake_ws.push_message(frame)
+    fake_ws.push_message(json.dumps(_VALID_TURN))
+
+    for _ in range(100):
+        if turns or client._read_task.done():
+            break
+        await asyncio.sleep(0.01)
+
+    assert turns == ["after"]
+    assert errors == []
+    assert not client._read_task.done()
+
+    await client.disconnect()
+
+
+async def test_error_message_that_fails_to_parse_still_ends_session(
+    mocker: MockFixture,
+):
+    """An Error message with an unreadable code must still reach the handler
+    and end the session, even when the server leaves the socket open."""
+    fake_ws = _FakeAsyncWebSocket()
+    _patch_connect(mocker, fake_ws)
+
+    errors = []
+
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    client.on(StreamingEvents.Error, lambda c, e: errors.append(e))
+    await client.connect(_default_params())
+
+    fake_ws.push_message(
+        json.dumps(
+            {"type": "Error", "error": "quota exceeded", "error_code": "unknown"}
+        )
+    )
+
+    await _wait_for_tasks(client)
+
+    assert [(str(e), e.code) for e in errors] == [("quota exceeded", None)]
+    assert client._stop_event.is_set()
+    assert fake_ws.close_call_count >= 1
+
+    await client.disconnect()
+
+
 async def test_stream_before_connect_raises_runtime_error():
     """``stream()`` called before ``connect()`` must raise RuntimeError rather
     than silently dropping data. Silent drop would diverge from the sync client
@@ -730,6 +819,43 @@ async def test_handler_exception_does_not_block_shutdown(mocker: MockFixture):
     await _wait_for_tasks(client)
     # If the handler exception had escaped, _wait_for_tasks would time out.
     assert client._read_task.done()
+
+    await client.disconnect()
+
+
+@pytest.mark.parametrize(
+    "code, reason, expected_message, expected_reason",
+    [
+        (
+            3006,
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Input validation error: Invalid parameter: keyterms_prompt exceeds 100 terms",
+            "Invalid parameter: keyterms_prompt exceeds 100 terms",
+        ),
+        (3006, "", "Input validation error", None),
+        (1008, "Invalid API key", "Invalid API key", "Invalid API key"),
+    ],
+)
+async def test_close_error_keeps_the_server_close_reason(
+    mocker: MockFixture, code, reason, expected_message, expected_reason
+):
+    fake_ws = _FakeAsyncWebSocket()
+    _patch_connect(mocker, fake_ws)
+    received = []
+
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    client.on(StreamingEvents.Error, lambda _client, err: received.append(err))
+    await client.connect(_default_params())
+
+    fake_ws.push_close(ConnectionClosed(rcvd=Close(code, reason), sent=None))
+    await _wait_for_tasks(client)
+
+    assert len(received) == 1
+    assert str(received[0]) == expected_message
+    assert received[0].code == code
+    assert received[0].reason == expected_reason
 
     await client.disconnect()
 
@@ -850,6 +976,31 @@ async def test_create_temporary_token_forwards_zero_expires(mocker: MockFixture)
     await client.create_temporary_token(expires_in_seconds=0)
 
     assert captured["params"] == {"expires_in_seconds": 0}
+
+    await client._client.aclose()
+
+
+@pytest.mark.parametrize(
+    "api_host, expected_url",
+    [
+        ("api.example.com", "https://api.example.com/v3/token?expires_in_seconds=60"),
+        (
+            "wss://api.example.com",
+            "https://api.example.com/v3/token?expires_in_seconds=60",
+        ),
+        ("ws://127.0.0.1:8080", "http://127.0.0.1:8080/v3/token?expires_in_seconds=60"),
+    ],
+)
+async def test_create_temporary_token_derives_http_scheme_from_api_host(
+    httpx_mock: HTTPXMock, api_host: str, expected_url: str
+):
+    httpx_mock.add_response(json={"token": "tmp-tok"})
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host=api_host)
+    )
+
+    assert await client.create_temporary_token(expires_in_seconds=60) == "tmp-tok"
+    assert str(httpx_mock.get_request().url) == expected_url
 
     await client._client.aclose()
 
@@ -1607,6 +1758,74 @@ async def test_write_side_close_is_dispatched_when_read_short_circuits_on_stop(
     await client.disconnect()
 
 
+def _turn_json(order: int, text: str) -> str:
+    return json.dumps(
+        {
+            "type": "Turn",
+            "turn_order": order,
+            "turn_is_formatted": True,
+            "end_of_turn": True,
+            "transcript": text,
+            "end_of_turn_confidence": 0.9,
+            "words": [],
+        }
+    )
+
+
+async def test_final_turn_and_error_frame_survive_a_write_side_close(
+    mocker: MockFixture,
+):
+    # Given: the server sends Turn 0, Turn 1, an Error frame and its close, and
+    # the write task sees the close while the Turn 0 handler is still running
+    close_exc = ConnectionClosed(
+        rcvd=Close(1011, "See Error message for details"), sent=None
+    )
+    fake_ws = _FakeAsyncWebSocket(send_raises=close_exc)
+    _patch_connect(mocker, fake_ws)
+    events = []
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+
+    async def on_turn(_client, turn):
+        events.append(f"Turn {turn.turn_order}")
+        if turn.turn_order == 0:
+            await asyncio.wait({client._write_task}, timeout=2.0)
+
+    client.on(StreamingEvents.Turn, on_turn)
+    client.on(
+        StreamingEvents.Error, lambda _client, e: events.append(f"Error {e.code}: {e}")
+    )
+    await client.connect(_default_params())
+
+    # When: audio is queued and the server's frames arrive
+    await client.stream(bytes(320))
+    fake_ws.push_message(_turn_json(0, "first turn"))
+    fake_ws.push_message(_turn_json(1, "second turn"))
+    fake_ws.push_message(
+        json.dumps(
+            {
+                "type": "Error",
+                "error_code": 1011,
+                "error": "Transcription worker lost; please reconnect",
+            }
+        )
+    )
+    fake_ws.push_close(close_exc)
+    await _wait_for_tasks(client)
+
+    # Then: the final Turn is delivered and on_error carries the Error frame's
+    # message rather than the close reason
+    assert client._write_task.done()
+    assert events == [
+        "Turn 0",
+        "Turn 1",
+        "Error 1011: Transcription worker lost; please reconnect",
+    ]
+
+    await client.disconnect()
+
+
 _ASYNC_CONNECT_PATH = (
     "assemblyai.streaming.v3.async_client."
     "websocket_connect_async"
@@ -1702,6 +1921,34 @@ async def test_connect_timeout_is_honored_then_retried(mocker: MockFixture):
     assert len(errors) == 1
 
 
+async def test_connect_timeout_above_the_websockets_default_reaches_websockets(
+    mocker: MockFixture,
+):
+    # Given: websockets' connect recorded, and a connect_timeout above its
+    # 10 s default open_timeout
+    fake_ws = _FakeAsyncWebSocket()
+    calls = []
+
+    async def ws_connect(uri, **kwargs):
+        calls.append(kwargs)
+        return fake_ws
+
+    mocker.patch("assemblyai.streaming.v3.async_client._ws_connect", new=ws_connect)
+    client = AsyncStreamingClient(
+        StreamingClientOptions(
+            api_key="test", api_host="api.example.com", connect_timeout=20.0
+        )
+    )
+
+    # When: the client connects
+    await client.connect(_default_params())
+
+    # Then: websockets bounds the handshake by connect_timeout, not its default
+    assert [kwargs["open_timeout"] for kwargs in calls] == [20.0]
+
+    await client.disconnect()
+
+
 async def test_connect_does_not_retry_invalid_status(mocker: MockFixture):
     # Given: the server rejects the handshake at the HTTP layer (401).
     attempts = {"n": 0}
@@ -1730,6 +1977,48 @@ async def test_connect_does_not_retry_invalid_status(mocker: MockFixture):
     assert attempts["n"] == 1
     assert len(errors) == 1
     assert errors[0].code == 401
+
+
+async def test_an_http_rejection_from_the_installed_websockets_client_is_not_retried():
+    # Given: a local server that answers every WebSocket upgrade with HTTP 401,
+    # reached through whichever websockets client is installed (the legacy one
+    # raises InvalidStatusCode, the current one InvalidStatus)
+    attempts = []
+
+    async def reject(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        attempts.append(1)
+        writer.write(
+            b"HTTP/1.1 401 Unauthorized\r\n"
+            b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(reject, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    errors = []
+    client = AsyncStreamingClient(
+        StreamingClientOptions(
+            api_key="test",
+            api_host=f"ws://127.0.0.1:{port}",
+            connection_retry_delay=0,
+        )
+    )
+    client.on(StreamingEvents.Error, lambda c, e: errors.append(e))
+
+    # When: connect() is called
+    try:
+        await client.connect(_default_params())
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    # Then: one handshake, and on_error gets the HTTP status
+    assert len(attempts) == 1
+    assert [(e.code, str(e)) for e in errors] == [
+        (401, "WebSocket handshake rejected (HTTP 401)")
+    ]
 
 
 @pytest.mark.parametrize("wrap", [bytearray, memoryview])
