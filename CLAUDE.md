@@ -662,6 +662,7 @@ client for it. Given alongside `client`, the key wins and the passed client is l
 
 ## Important gotchas
 
+- **Polls retry transient failures, POSTs never do**: `wait_for_completion` (and so `transcribe()`, `get_by_id()`, and the group pollers) retries a failed poll GET on `408/429/500/502/503/504` and on `httpx.TransportError`, up to `settings.poll_max_consecutive_errors` (default 5; `0` disables), with jittered backoff from `polling_interval` honoring `Retry-After`. When retries run out it raises `TranscriptError` with `.transcript_id` set (fetch it later with `get_by_id`). `create_transcript`/`upload_file` are deliberately not retried — a retry would create a second billable job or upload.
 - **Always check status**: `if transcript.status == aai.TranscriptStatus.error` — accessing `.text` on a failed transcript returns None, not an exception
 - **`speech_models` takes a list** with fallback ordering: `["universal-3-5-pro", "universal-2"]`
 - **PII redaction uses `set_redact_pii()`**, not a constructor parameter

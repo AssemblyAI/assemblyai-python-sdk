@@ -571,7 +571,10 @@ def test_transcribe_group_urls_fails_during_upload(httpx_mock: HTTPXMock):
     assert failures[0].status_code == httpx.codes.INTERNAL_SERVER_ERROR
 
 
-def test_transcribe_group_urls_fails_during_polling(httpx_mock: HTTPXMock):
+def test_transcribe_group_urls_fails_during_polling(
+    httpx_mock: HTTPXMock,
+    monkeypatch,
+):
     """
     Tests the scenario of when a list of paths or URLs are being transcribed
     and one (or more) items of that list fail during the polling process.
@@ -579,6 +582,10 @@ def test_transcribe_group_urls_fails_during_polling(httpx_mock: HTTPXMock):
     In this case we need to ensure that the application flow does not interrupt unexpectedly and the user
     is able to backtrace the reason
     """
+    # The failing item is polled until its retries run out, and each retry waits
+    # the backoff. A tiny interval keeps that wait out of the test's runtime.
+    monkeypatch.setattr(aai.settings, "polling_interval", 0.001)
+
     # create a mock response for two processing transcripts
     mock_processing_response_1 = factories.generate_dict_factory(
         factories.TranscriptProcessingResponseFactory
@@ -620,12 +627,15 @@ def test_transcribe_group_urls_fails_during_polling(httpx_mock: HTTPXMock):
         json=mock_succeeds_response,
     )
 
-    httpx_mock.add_response(
-        url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{mock_processing_response_2['id']}",
-        status_code=httpx.codes.INTERNAL_SERVER_ERROR,
-        method="GET",
-        json=failed_json,
-    )
+    # The poller retries a 500 up to `settings.poll_max_consecutive_errors`
+    # times (5 by default) before giving up, so mock the whole run of failures.
+    for _ in range(6):
+        httpx_mock.add_response(
+            url=f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}/{mock_processing_response_2['id']}",
+            status_code=httpx.codes.INTERNAL_SERVER_ERROR,
+            method="GET",
+            json=failed_json,
+        )
 
     # mimic the usage of the SDK
     transcriber = aai.Transcriber()

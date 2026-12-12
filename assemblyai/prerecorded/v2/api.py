@@ -7,6 +7,7 @@ import httpx
 
 from ... import api as _root_api
 from ... import types
+from ._base import retry_after_seconds
 
 ENDPOINT_TRANSCRIPT = "/v2/transcript"
 
@@ -15,6 +16,9 @@ def create_transcript(
     client: httpx.Client,
     request: types.TranscriptRequest,
 ) -> types.TranscriptResponse:
+    # Deliberately not retried, here and in the async twin: creating a
+    # transcript is not idempotent, so a retry after a 5xx whose response was
+    # lost would start a second billable job. Only the poll GET retries.
     response = client.post(
         ENDPOINT_TRANSCRIPT,
         json=request.dict(
@@ -43,6 +47,7 @@ def get_transcript(
         raise types.TranscriptError(
             f"failed to retrieve transcript {transcript_id}: {_root_api._get_error_message(response)}",
             response.status_code,
+            retry_after=retry_after_seconds(response),
         )
 
     return types.TranscriptResponse.parse_obj(response.json())
