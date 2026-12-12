@@ -50,7 +50,7 @@ aai.settings.api_key = "your-key"
 - `aai.SyncTranscriptResponse` — Sync result: `.text`, `.words` (`SyncWord` with `confidence` always, `start`/`end` only when `timestamps=True`), `.confidence`, `.audio_duration_ms`, `.session_id`, `.request_time_ms`, `.post_speech_ms` (live uploads only)
 - `aai.DictationTranscriber` — Dictation API: audio uploaded as it is spoken over one live request, transcript (and optional LLM pass) out. Methods: `open_live()` (push-style `DictationLiveSession`: `write()`/`close()`/`result()`/`abort()`), `transcribe_live()` (iterable, file object, bytes or path), `warm()`. There is no buffered `transcribe()`: every entry point posts to `/v1/transcribe/live`
 - `aai.AsyncDictationTranscriber` — Asyncio counterpart of `DictationTranscriber`; `open_live()` returns an `AsyncDictationLiveSession`. Owns an HTTP pool: use `async with` or `await aclose()`
-- `aai.DictationConfig` — Dictation options: `sample_rate`, `channels`, `language_codes`, `keyterms_prompt`, `llm_instruction`, `rewrite_mode` (`aai.DictationRewriteMode.fast` default | `smart`). Rejects unknown fields
+- `aai.DictationConfig` — Dictation options: `sample_rate`, `channels`, `language_codes`, `keyterms_prompt`, `llm_instruction`, `llm` (`aai.DictationLLMRequest`: an LLM Gateway request of your own with `{{turn}}`, or a saved prompt by `aai_prompt`; never with `llm_instruction`), `rewrite_mode` (`aai.DictationRewriteMode.fast` default | `smart`). Rejects unknown fields
 - `aai.DictationResponse` — Dictation result: `.text`, `.words` (`DictationWord` with `text` + `confidence`), `.confidence`, `.llm_response`, `.llm_error`, `.audio_duration_ms`, `.session_id`, `.request_time_ms`, `.sync_time_ms`, `.auth_time_ms`, and `.final_text` (the LLM rewrite, falling back to `.text`)
 - `aai.TextToSpeech` — Text-to-Speech HTTP API: one text per request, audio out. Methods: `synthesize()` (complete audio as a `TTSResponse`), `stream()` (a `TTSStream` context manager yielding bytes as the API generates them), `close()` / `with` for a client built from `api_key=`. Host from `aai.settings.tts_base_url` (`https://tts.us.assemblyai.com`; set `https://tts.eu.assemblyai.com` for the EU zone). Requests use the client's own TTS pool (`client.tts_http_client`, built when the `TextToSpeech` is), which keeps idle connections 120 s by default (`aai.settings.tts_keepalive_expiry`; unset, a shorter `keepalive_expiry` applies), so consecutive sentences reuse one connection. Every TTS pool shares one process-wide TLS context. A passed `client=` stays the caller's: `client.close()` closes both pools
 - `aai.AsyncTextToSpeech` — Asyncio counterpart of `TextToSpeech`; `synthesize()` is a coroutine and `stream()` returns an `AsyncTTSStream`. Owns an HTTP pool: use `async with` or `await aclose()`
@@ -467,6 +467,7 @@ async with AsyncRealTimeTranscriber(RealTimeTranscriberOptions(token=token_from_
 - Don't feed `AsyncRealTimeTranscriber.stream()` from a sync generator that blocks (e.g. `time.sleep` pacing) — it starves the read task. Use an `async def` generator with `await asyncio.sleep(...)` instead.
 - `format_turns=True` enables punctuation/casing on end-of-turns. Set it at connect: the server ignores `format_turns` and `filter_profanity` in a mid-session `UpdateConfiguration`, and `set_params` logs a warning when either is set.
 - `AsyncRealTimeTranscriber` used as `async with` calls `disconnect(terminate=True)` on normal block exit and `disconnect(terminate=False)` on exception — no explicit `disconnect()` needed inside the block.
+- A server message the client cannot read (not JSON, not an object, or failing validation) is logged at warning level and skipped; the session goes on. The warning names the message type and the failing fields, never the contents. An `Error` or `Termination` message that fails validation still ends the session: it is delivered with the fields that could be read (`code` / durations `None` otherwise).
 
 ## Text-to-Speech
 
@@ -553,7 +554,8 @@ stream = gateway.chat.completions.create(
     stream=True,
 )
 for chunk in stream:
-    if chunk.choices[0].delta.content:
+    # The final usage chunk can arrive with an empty `choices` list
+    if chunk.choices and chunk.choices[0].delta.content:
         print(chunk.choices[0].delta.content, end="")
 ```
 Chunk parsing is verified for OpenAI-routed models only. Chunks can carry tool-call fragments
@@ -605,8 +607,9 @@ for answer in result.answers:
 
 **Errors**: every failure raises `aai.LLMGatewayError` (an `aai.AssemblyAIError`) with
 `.status_code`, `.request_id`, and `.errors` (validation messages, when the server sent any).
-For a stream, only a failure before the first byte raises — a mid-stream failure truncates the
-iterator.
+A stream sends its request when iteration starts, so for a stream the iteration raises the
+error: before the first chunk if the request is refused, or after the chunks already received
+if the body is cut mid-stream (retry the request then).
 
 **Unknown server fields survive**: response models allow extras, so a field the gateway adds is
 readable as an attribute without an SDK upgrade, and collections the server sends as `null` are
@@ -643,7 +646,8 @@ async def main():
             stream=True,
         )
         async for chunk in stream:
-            print(chunk.choices[0].delta.content or "", end="")
+            if chunk.choices:
+                print(chunk.choices[0].delta.content or "", end="")
 
 asyncio.run(main())
 ```
