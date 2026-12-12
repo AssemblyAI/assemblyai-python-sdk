@@ -200,10 +200,13 @@ def _build_uri(host: str, params: RealTimeParameters) -> str:
 
 
 def _build_http_base_url(host: str) -> str:
+    """Derive an HTTP(S) base URL from ``host`` (which may include a ws:// or wss:// scheme)."""
     if host.startswith("ws://"):
         return "http://" + host[len("ws://") :]
     if host.startswith("wss://"):
         return "https://" + host[len("wss://") :]
+    if host.startswith(("https://", "http://")):
+        return host
     return "https://" + host
 
 
