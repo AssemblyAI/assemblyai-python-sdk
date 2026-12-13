@@ -13,7 +13,8 @@ subclasses use ``async def``. That return-type divergence is why the I/O
 methods are not ``@abstractmethod`` here.
 """
 
-from typing import ClassVar, Dict, List, Optional, Type, Union
+import os
+from typing import BinaryIO, ClassVar, Dict, List, Optional, Type, Union
 from urllib.parse import urlparse
 
 import httpx
@@ -26,6 +27,24 @@ TERMINAL_STATUSES = (
     types.TranscriptStatus.completed,
     types.TranscriptStatus.error,
 )
+
+
+def _peek_length(stream: BinaryIO) -> Optional[int]:
+    """
+    Returns the logical bytes left in `stream`, or `None` if the size is unknown.
+
+    A known size lets the upload send `Content-Length`. Pipes and sockets
+    cannot report a size.
+    """
+
+    try:
+        offset = stream.tell()
+        length = stream.seek(0, os.SEEK_END)
+        stream.seek(offset)
+    except (AttributeError, OSError, ValueError):
+        return None
+
+    return max(length - offset, 0)
 
 
 def _raise_for_status(
