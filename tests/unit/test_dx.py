@@ -7,6 +7,7 @@ config-type guard, the audio input types the sync `Transcriber` accepts,
 `aai.streaming` attribute.
 """
 
+import concurrent.futures
 import io
 import os
 import subprocess
@@ -252,6 +253,60 @@ def test_missing_api_key_names_every_way_to_provide_one(no_global_api_key):
     assert "api_key=" in message
 
 
+def _result(value):
+    """Resolves the future an `_async` method returns, or passes a value through."""
+
+    return value.result() if isinstance(value, concurrent.futures.Future) else value
+
+
+@pytest.mark.parametrize("method", ["get_by_id", "get_by_id_async"])
+def test_transcriber_get_by_id_uses_its_api_key(
+    httpx_mock: HTTPXMock,
+    no_global_api_key,
+    method,
+):
+    # Given a transcriber built with only its own key
+    completed = _completed_response()
+    _mock_poll(httpx_mock, completed)
+    transcriber = aai.Transcriber(api_key="tenant-key")
+
+    # When fetching a transcript by id through it
+    transcript = _result(getattr(transcriber, method)(completed["id"]))
+
+    # Then the request authenticates with the transcriber's key
+    assert transcript.status == aai.TranscriptStatus.completed
+    assert [r.headers["authorization"] for r in httpx_mock.get_requests()] == [
+        "tenant-key"
+    ]
+
+
+@pytest.mark.parametrize("method", ["delete_by_id", "delete_by_id_async"])
+def test_transcriber_delete_by_id_uses_its_api_key_over_the_global_one(
+    httpx_mock: HTTPXMock,
+    method,
+):
+    # Given a global key for another account and a transcriber with its own key
+    deleted = factories.generate_dict_factory(
+        factories.TranscriptDeletedResponseFactory
+    )()
+    httpx_mock.add_response(
+        url=f"{TRANSCRIPT_URL}/{deleted['id']}",
+        method="DELETE",
+        status_code=httpx.codes.OK,
+        json=deleted,
+    )
+    transcriber = aai.Transcriber(api_key="tenant-key")
+
+    # When deleting a transcript by id through it
+    transcript = _result(getattr(transcriber, method)(deleted["id"]))
+
+    # Then the request authenticates with the transcriber's key, not the global one
+    assert transcript.id == deleted["id"]
+    assert [r.headers["authorization"] for r in httpx_mock.get_requests()] == [
+        "tenant-key"
+    ]
+
+
 # == config type guard ==
 
 
@@ -445,6 +500,32 @@ def test_poll_timeout_raises_with_the_transcript_id(
     message = str(exc_info.value)
     assert "stuck-id" in message
     assert "processing" in message
+
+
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+def test_poll_timeout_is_resumed_through_the_transcriber_with_its_api_key(
+    httpx_mock: HTTPXMock,
+    fast_polling,
+    no_global_api_key,
+):
+    # Given a transcriber with its own key and a job still processing at the timeout
+    transcriber = aai.Transcriber(api_key="tenant-key")
+    _mock_submit(httpx_mock, _processing_response("stuck-id"))
+    _mock_poll(httpx_mock, _processing_response("stuck-id"))
+    with pytest.raises(aai.TranscriptError) as exc_info:
+        transcriber.transcribe("https://example.org/audio.wav", poll_timeout=0.05)
+
+    # Then the error points at the transcriber's `get_by_id`
+    assert 'transcriber.get_by_id("stuck-id")' in str(exc_info.value)
+
+    # And resuming that way fetches the finished job with the transcriber's key
+    _mock_poll(httpx_mock, _completed_response(id="stuck-id"))
+    transcript = transcriber.get_by_id("stuck-id")
+
+    assert transcript.status == aai.TranscriptStatus.completed
+    assert {r.headers["authorization"] for r in httpx_mock.get_requests()} == {
+        "tenant-key"
+    }
 
 
 def test_poll_timeout_of_none_still_completes(httpx_mock: HTTPXMock, fast_polling):
