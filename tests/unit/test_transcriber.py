@@ -98,8 +98,12 @@ def test_upload_file_sends_the_rest_of_a_partially_read_file_object(
         stream.read(28)
         aai.Transcriber().upload_file(stream)
 
+        # Old pytest-httpx leaves a streamed body unread, so read it while
+        # the file is still open.
+        body = httpx_mock.get_requests()[0].read()
+
     request = httpx_mock.get_requests()[0]
-    assert request.content == audio[28:]
+    assert body == audio[28:]
     assert request.headers["content-length"] == str(len(audio) - 28)
 
 
@@ -131,7 +135,7 @@ def test_upload_file_streams_a_file_object_of_unknown_size(httpx_mock: HTTPXMock
     aai.Transcriber().upload_file(io.BufferedReader(Unseekable(audio)))
 
     request = httpx_mock.get_requests()[0]
-    assert request.content == audio
+    assert request.read() == audio
     assert "content-length" not in request.headers
     assert request.headers["transfer-encoding"] == "chunked"
 
