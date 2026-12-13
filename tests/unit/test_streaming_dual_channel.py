@@ -149,6 +149,19 @@ def test_attribute_word_unknown_when_no_energy():
     assert attribute_word(_word(0, 100), tl, dominance_ratio=4.0) == UNKNOWN_CHANNEL
 
 
+@pytest.mark.parametrize("channels", [["mic"], ["mic", "system"]])
+def test_silent_vad_hangover_does_not_win_word_attribution(channels):
+    mixer = _ChannelMixer(["mic", "system"], SAMPLE_RATE, ChannelAttributionOptions())
+    for channel in channels:
+        mixer.ingest(channel, _pcm(12000, 320) + _pcm(0, 320))
+
+    # The second 20 ms frame is still active, but has no energy.
+    frames = mixer.timeline.frames_in_window(21, 40)
+    assert len(frames) == len(channels)
+    assert all(f.active and f.rms == 0 for f in frames)
+    assert attribute_word(_word(21, 40), mixer.timeline, 4.0) == UNKNOWN_CHANNEL
+
+
 def test_attribute_word_single_channel_wins():
     tl = VadTimeline(30_000)
     for ts in (10, 30, 50):

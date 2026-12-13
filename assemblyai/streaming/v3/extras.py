@@ -224,7 +224,7 @@ def _score_channels(frames: Iterable[VadFrame]) -> Dict[str, float]:
     omitted from the result."""
     scores: Dict[str, float] = {}
     for f in frames:
-        if not f.active:
+        if not f.active or f.rms <= 0:
             continue
         scores[f.channel] = scores.get(f.channel, 0.0) + f.rms
     return scores
