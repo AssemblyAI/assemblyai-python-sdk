@@ -47,6 +47,8 @@ def _transcript_json(transcript: Optional[TranscriptInput]) -> Optional[Dict[str
     if isinstance(transcript, Mapping):
         part = dict(transcript)
         words: Any = part.get("words")
+        if not isinstance(words, (list, tuple)):
+            raise TypeError("a dict transcript needs a `words` list")
     else:
         part = {}
         words = getattr(transcript, "words", transcript)
@@ -57,10 +59,9 @@ def _transcript_json(transcript: Optional[TranscriptInput]) -> Optional[Dict[str
                 "transcript must be a SyncTranscriptResponse, a dict with `words`, "
                 f"or a list of words, not {type(transcript).__name__}"
             )
-    if isinstance(words, Sequence) and not isinstance(words, (str, bytes, bytearray)):
-        # A dict can also hold SyncWord items: dump each word to JSON.
-        part["words"] = [_dump(w) for w in words]
-        _check_timings(part["words"])
+    # A dict can also hold SyncWord items: dump each word to JSON.
+    part["words"] = [_dump(w) for w in words]
+    _check_timings(part["words"])
     return part
 
 
@@ -101,6 +102,12 @@ def resolve_request(
 
     check_config(owner, config)
     config = config or DiarizationConfig()
+    if content_type == "audio/pcm" and (
+        config.sample_rate is None or config.channels is None
+    ):
+        raise ValueError(
+            "raw PCM audio requires both sample_rate and channels in DiarizationConfig"
+        )
     # Build the transcript part first, so a bad transcript fails before the read.
     transcript_json = _transcript_json(transcript)
     data, filename, inferred = _audio._resolve_audio(

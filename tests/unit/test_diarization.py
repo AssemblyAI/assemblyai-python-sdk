@@ -207,6 +207,20 @@ def test_diarize_rejects_a_transcript_without_timings(transcript, tmp_path):
         aai.Diarizer().diarize(path, transcript=transcript)
 
 
+@pytest.mark.parametrize(
+    "transcript", [{"text": "hello"}, {"words": (w for w in _WORDS)}]
+)
+def test_diarize_rejects_a_dict_without_a_words_list(transcript, tmp_path):
+    with pytest.raises(TypeError, match="`words` list"):
+        aai.Diarizer().diarize(tmp_path / "call.wav", transcript=transcript)
+
+
+def test_diarize_pcm_override_requires_rate_and_channels(tmp_path):
+    # The check runs before the read, so the missing file is not opened.
+    with pytest.raises(ValueError, match="sample_rate and channels"):
+        aai.Diarizer().diarize(tmp_path / "call.wav", content_type="audio/pcm")
+
+
 @pytest.mark.parametrize("transcript", ["hello hi", 42])
 def test_diarize_rejects_other_transcript_types(transcript):
     with pytest.raises(TypeError, match="transcript must be"):

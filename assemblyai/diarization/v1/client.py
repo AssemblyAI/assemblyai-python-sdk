@@ -111,9 +111,10 @@ class Diarizer:
                 `channels` is set, also for a `.wav` or `.mp3` path. Do not
                 set them for WAV or compressed audio: the API then reads
                 the file as raw PCM, which can give wrong speaker labels
-                with no error. Else it comes from the file extension: `audio/pcm`
-                (`.pcm`/`.raw`), `audio/mpeg`, `audio/flac`, `audio/ogg`,
-                `audio/mp4`, `audio/webm`; WAV when there is no known
+                with no error. Else it comes from the file extension:
+                `audio/pcm` (`.pcm`/`.raw`), `audio/mpeg`, `audio/aac`,
+                `audio/mp4`, `audio/x-m4a`, `audio/ogg`, `audio/opus`,
+                `audio/flac`, `audio/webm`; WAV when there is no known
                 extension.
 
         Returns: a `DiarizationResponse`.
