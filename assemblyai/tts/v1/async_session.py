@@ -76,7 +76,7 @@ class AsyncTTSSession:
 
     Example:
         ```python
-        async with aai.AsyncTTSSession(config=aai.TTSConfig(voice_id="aai-jane")) as session:
+        async with aai.AsyncTTSSession(config=aai.TTSConfig(voice_id="aai-montgomery")) as session:
             async for chunk in session.speak("Hello there."):
                 await play(chunk)
         ```
