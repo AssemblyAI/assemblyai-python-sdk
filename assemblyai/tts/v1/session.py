@@ -87,7 +87,7 @@ class TTSSession:
 
         aai.settings.api_key = "your-key"
 
-        with aai.TTSSession(config=aai.TTSConfig(voice_id="aai-jane")) as session:
+        with aai.TTSSession(config=aai.TTSConfig(voice_id="aai-montgomery")) as session:
             for sentence in reply_sentences():
                 for chunk in session.speak(sentence):
                     play(chunk)  # 24 kHz s16le mono
