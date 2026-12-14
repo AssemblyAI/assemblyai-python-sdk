@@ -107,17 +107,22 @@ class Diarizer:
             config: Options for this request. Replaces (does not merge with)
                 the instance's default `config`.
             content_type: the audio's Content-Type, which selects the
-                decoder. Inferred from the file extension when absent:
-                `audio/wav`, `audio/pcm` (`.pcm`/`.raw`, or whenever
-                `sample_rate`/`channels` are set), `audio/mpeg`,
-                `audio/flac`, `audio/ogg`, `audio/mp4`, `audio/webm`; WAV
-                when there is no known extension.
+                decoder. When absent, it is `audio/pcm` if `sample_rate` or
+                `channels` is set, also for a `.wav` or `.mp3` path. Do not
+                set them for WAV or compressed audio: the API then reads
+                the file as raw PCM, which can give wrong speaker labels
+                with no error. Else it comes from the file extension: `audio/pcm`
+                (`.pcm`/`.raw`), `audio/mpeg`, `audio/flac`, `audio/ogg`,
+                `audio/mp4`, `audio/webm`; WAV when there is no known
+                extension.
 
         Returns: a `DiarizationResponse`.
 
         Raises:
             DiarizationError: on any API refusal.
-            ValueError: for a URL, or raw PCM missing `sample_rate` or `channels`.
+            ValueError: for a URL, for raw PCM without `sample_rate` or
+                `channels`, or for a transcript where no word has `start`
+                and `end`.
             TypeError: for an unsupported audio or transcript type.
         """
         data, filename, audio_content_type, transcript_json, config_json = (

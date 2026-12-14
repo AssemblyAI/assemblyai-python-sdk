@@ -54,7 +54,7 @@ _OK_RESPONSE = {
     ],
     "speakers": ["A", "B"],
     "audio_duration_ms": 9500,
-    "session_id": "eb92c4ff-4bbb-429f-9b99-7279d7fe738f",
+    "session_id": "eb92c4ff4bbb429f9b997279d7fe738f",
     "request_time_ms": 312.4,
 }
 
@@ -179,6 +179,34 @@ def test_diarize_accepts_a_list_of_words(httpx_mock: HTTPXMock):
     }
 
 
+def test_diarize_accepts_a_dict_of_sync_words(httpx_mock: HTTPXMock):
+    # GIVEN a dict transcript that holds SyncWord items
+    _mock_ok(httpx_mock)
+    transcript = {"words": [aai.SyncWord(**w) for w in _WORDS]}
+
+    # WHEN it is passed as the transcript
+    aai.Diarizer().diarize(b"RIFF", transcript=transcript)
+
+    # THEN the words are sent as JSON
+    assert _json_part(_sent(httpx_mock)["transcript"]) == {"words": _WORDS}
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        {"words": [{"text": "hello"}, {"text": "hi", "start": 4400}]},
+        [aai.SyncWord(text="hello", confidence=0.9)],
+    ],
+)
+def test_diarize_rejects_a_transcript_without_timings(transcript, tmp_path):
+    # GIVEN a transcript where no word has both timings
+    path = tmp_path / "call.wav"
+
+    # WHEN it is passed, THEN it is refused before the audio is read or sent
+    with pytest.raises(ValueError, match="timestamps=True"):
+        aai.Diarizer().diarize(path, transcript=transcript)
+
+
 @pytest.mark.parametrize("transcript", ["hello hi", 42])
 def test_diarize_rejects_other_transcript_types(transcript):
     with pytest.raises(TypeError, match="transcript must be"):
@@ -188,7 +216,7 @@ def test_diarize_rejects_other_transcript_types(transcript):
 def test_diarize_pcm_sends_config_and_pcm_content_type(httpx_mock: HTTPXMock):
     # GIVEN raw PCM settings
     _mock_ok(httpx_mock, _SEGMENTS_ONLY)
-    config = aai.DiarizationConfig(sample_rate=16000, channels=1, language_code="es")
+    config = aai.DiarizationConfig(sample_rate=16000, channels=1)
 
     # WHEN raw bytes are diarized
     aai.Diarizer().diarize(b"\x00\x01" * 160, config=config)
@@ -199,7 +227,6 @@ def test_diarize_pcm_sends_config_and_pcm_content_type(httpx_mock: HTTPXMock):
     assert _json_part(parts["config"]) == {
         "sample_rate": 16000,
         "channels": 1,
-        "language_code": "es",
     }
     assert parts["audio"].get_content_type() == "audio/pcm"
     assert parts["audio"].get_filename() == "audio.pcm"
@@ -268,6 +295,16 @@ def test_config_rejects_unknown_fields():
         aai.DiarizationConfig(speakers_expected=2)
 
 
+def test_response_requires_confidence_and_request_time():
+    # The API always sends both fields, so a reply without them is an error.
+    with pytest.raises(ValueError):
+        aai.DiarizationResponse(
+            **{k: v for k, v in _OK_RESPONSE.items() if k != "request_time_ms"}
+        )
+    with pytest.raises(ValueError):
+        aai.DiarizationUtterance(speaker="A", start=0, end=400, text="hello")
+
+
 def test_rejects_other_products_configs():
     with pytest.raises(TypeError, match="expects DiarizationConfig"):
         aai.Diarizer(config=aai.SyncTranscriptionConfig())
@@ -279,16 +316,19 @@ def test_default_config_and_per_call_override(httpx_mock: HTTPXMock):
     # GIVEN a diarizer with a default config
     _mock_ok(httpx_mock, _SEGMENTS_ONLY)
     _mock_ok(httpx_mock, _SEGMENTS_ONLY)
-    diarizer = aai.Diarizer(config=aai.DiarizationConfig(language_code="de"))
+    default = aai.DiarizationConfig(sample_rate=16000, channels=1)
+    diarizer = aai.Diarizer(config=default)
 
     # WHEN one call uses it and one overrides it
-    diarizer.diarize(b"RIFF")
-    diarizer.diarize(b"RIFF", config=aai.DiarizationConfig(language_code="fr"))
+    diarizer.diarize(b"\x00\x01")
+    diarizer.diarize(
+        b"\x00\x01", config=aai.DiarizationConfig(sample_rate=8000, channels=2)
+    )
 
     # THEN the override replaces the default
     first, second = httpx_mock.get_requests()
-    assert _json_part(_parts(first)["config"]) == {"language_code": "de"}
-    assert _json_part(_parts(second)["config"]) == {"language_code": "fr"}
+    assert _json_part(_parts(first)["config"]) == {"sample_rate": 16000, "channels": 1}
+    assert _json_part(_parts(second)["config"]) == {"sample_rate": 8000, "channels": 2}
 
 
 def test_unauthorized_maps_to_diarization_error(httpx_mock: HTTPXMock):

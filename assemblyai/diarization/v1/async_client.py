@@ -96,6 +96,10 @@ class AsyncDiarizer:
 
         Raises:
             DiarizationError: on any API refusal.
+            ValueError: for a URL, for raw PCM without `sample_rate` or
+                `channels`, or for a transcript where no word has `start`
+                and `end`.
+            TypeError: for an unsupported audio or transcript type.
         """
         (
             data,

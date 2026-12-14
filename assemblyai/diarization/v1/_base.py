@@ -45,14 +45,40 @@ def _transcript_json(transcript: Optional[TranscriptInput]) -> Optional[Dict[str
     if transcript is None:
         return None
     if isinstance(transcript, Mapping):
-        return dict(transcript)
-    words: Any = getattr(transcript, "words", transcript)
-    if isinstance(words, (str, bytes, bytearray)) or not isinstance(words, Sequence):
-        raise TypeError(
-            "transcript must be a SyncTranscriptResponse, a dict with `words`, "
-            f"or a list of words, not {type(transcript).__name__}"
-        )
-    return {"words": [_dump(w) for w in words]}
+        part = dict(transcript)
+        words: Any = part.get("words")
+    else:
+        part = {}
+        words = getattr(transcript, "words", transcript)
+        if isinstance(words, (str, bytes, bytearray)) or not isinstance(
+            words, Sequence
+        ):
+            raise TypeError(
+                "transcript must be a SyncTranscriptResponse, a dict with `words`, "
+                f"or a list of words, not {type(transcript).__name__}"
+            )
+    if isinstance(words, Sequence) and not isinstance(words, (str, bytes, bytearray)):
+        # A dict can also hold SyncWord items: dump each word to JSON.
+        part["words"] = [_dump(w) for w in words]
+        _check_timings(part["words"])
+    return part
+
+
+def _check_timings(words: Sequence[Any]) -> None:
+    """Raises when no word has both `start` and `end`. The API answers 400 to
+    that transcript, but only after the upload."""
+
+    if not words:
+        return
+    for word in words:
+        if not isinstance(word, Mapping):
+            return
+        if word.get("start") is not None and word.get("end") is not None:
+            return
+    raise ValueError(
+        "no transcript word has `start` and `end`: request the sync "
+        "transcript with `timestamps=True`"
+    )
 
 
 def resolve_request(
@@ -65,15 +91,18 @@ def resolve_request(
     """
     Reads the audio and builds the parts of a diarize request.
 
-    The audio's Content-Type comes from `content_type` when given, else from
-    the file extension (`.mp3` -> `audio/mpeg`, ...), else `audio/pcm` when
-    `sample_rate`/`channels` are set, else `audio/wav`.
+    The audio's Content-Type comes from `content_type` when given. Else it is
+    `audio/pcm` when `sample_rate` or `channels` is set, also for a `.wav` or
+    `.mp3` path. Else it comes from the file extension (`.mp3` -> `audio/mpeg`,
+    ...), and `audio/wav` when the extension is unknown.
 
     Returns: `(audio_bytes, filename, content_type, transcript_json, config_json)`.
     """
 
     check_config(owner, config)
     config = config or DiarizationConfig()
+    # Build the transcript part first, so a bad transcript fails before the read.
+    transcript_json = _transcript_json(transcript)
     data, filename, inferred = _audio._resolve_audio(
         audio,
         sample_rate=config.sample_rate,
@@ -86,6 +115,6 @@ def resolve_request(
         data,
         filename,
         content_type or inferred,
-        _transcript_json(transcript),
+        transcript_json,
         _audio._config_to_json(config),
     )

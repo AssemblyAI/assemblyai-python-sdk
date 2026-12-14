@@ -27,7 +27,9 @@ class DiarizationError(AssemblyAIError):
     `audio_too_large`), when present, and `retry_after` (seconds) for 429/503
     responses that include a `Retry-After` header. `status_code` is `401` for
     a missing or invalid key and `400` for a request the API rejects
-    (an unknown config field, a transcript without `words`).
+    (an unknown config field, a transcript without `words`). `408` means
+    that the upload took too long, and `429` means that the account sent too
+    many requests.
     """
 
     def __init__(
@@ -60,11 +62,6 @@ class DiarizationConfig(BaseModel):
     channels: Optional[int] = None
     """Channel count (1 mono, 2 stereo). Setting either this or `sample_rate`
     marks the audio as raw 16-bit PCM, and both are then required."""
-
-    language_code: Optional[str] = None
-    """A bare language code such as `en` or `es` (default `en`). Decides
-    whether the words of one sentence are voted onto one speaker. Unused
-    without a transcript."""
 
     if pydantic_v2:
         model_config = ConfigDict(extra="forbid")
@@ -111,7 +108,7 @@ class DiarizationUtterance(BaseModel):
     text: str
     "The words' text, joined."
 
-    confidence: Optional[float] = None
+    confidence: float
     "Mean word confidence."
 
     speaker_confidence: Optional[float] = None
@@ -163,7 +160,7 @@ class DiarizationResponse(BaseModel):
     "Total audio duration in milliseconds."
 
     session_id: str
-    "Server-generated UUID for this request. Record it to correlate with support."
+    "Server-generated ID for this request: 32 hex characters. Give it to support."
 
-    request_time_ms: Optional[float] = None
+    request_time_ms: float
     "End-to-end server-side request time in milliseconds."
