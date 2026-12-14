@@ -11,6 +11,7 @@ pytestmark = pytest.mark.asyncio
 aai.settings.api_key = "test"
 
 TRANSCRIBE_URL = f"{aai.settings.sync_base_url}/v1/transcribe/live"
+LABELLED_URL = f"{aai.settings.sync_base_url}/v1/transcribe"
 WARM_URL = f"{aai.settings.sync_base_url}/v1/warm"
 
 _OK_RESPONSE = {
@@ -249,6 +250,60 @@ async def test_rate_limit_surfaces_retry_after(httpx_mock: HTTPXMock):
     assert error.status_code == 429
     assert error.error_code == "too_many_requests"
     assert error.retry_after == 5
+
+
+async def test_speaker_labels_post_to_the_transcribe_endpoint(httpx_mock: HTTPXMock):
+    # Given a mocked /v1/transcribe endpoint returning labelled words
+    response = dict(_OK_RESPONSE)
+    response["words"] = [
+        {"text": "hello", "confidence": 0.9, "speaker": "A", "speaker_confidence": 0.8},
+        {"text": "world", "confidence": 0.95, "speaker": "B"},
+    ]
+    httpx_mock.add_response(url=LABELLED_URL, method="POST", json=response)
+
+    # When transcribing with speaker labels
+    config = aai.SyncTranscriptionConfig(speaker_labels=True)
+    async with aai.AsyncSyncTranscriber() as transcriber:
+        result = await transcriber.transcribe(b"RIFFfake-wav-bytes", config=config)
+
+    # Then the request goes to /v1/transcribe as one sized body with the flag
+    request = httpx_mock.get_requests()[0]
+    assert str(request.url) == LABELLED_URL
+    body = request.read()
+    assert request.headers["content-length"] == str(len(body))
+    assert b'"speaker_labels": true' in body
+    assert b"RIFFfake-wav-bytes" in body
+    # And the words carry their speakers
+    assert [w.speaker for w in result.words] == ["A", "B"]
+    assert result.words[0].speaker_confidence == 0.8
+    assert result.words[1].speaker_confidence is None
+
+
+async def test_speaker_labels_unavailable_surfaces_retry_after(httpx_mock: HTTPXMock):
+    # Given diarization at capacity, with a Retry-After header
+    httpx_mock.add_response(
+        url=LABELLED_URL,
+        method="POST",
+        status_code=503,
+        json={
+            "status": 503,
+            "title": "Speaker Labels Unavailable",
+            "detail": "diarization is at capacity",
+        },
+        headers={"Retry-After": "1"},
+    )
+
+    # When transcribing with speaker labels, Then the error carries the code
+    # and retry_after like the other 503s
+    config = aai.SyncTranscriptionConfig(speaker_labels=True)
+    async with aai.AsyncSyncTranscriber() as transcriber:
+        with pytest.raises(aai.SyncTranscriptError) as exc_info:
+            await transcriber.transcribe(b"RIFFfake-wav-bytes", config=config)
+
+    error = exc_info.value
+    assert error.status_code == 503
+    assert error.error_code == "speaker_labels_unavailable"
+    assert error.retry_after == 1
 
 
 async def test_warm_opens_connection_with_model_header(httpx_mock: HTTPXMock):

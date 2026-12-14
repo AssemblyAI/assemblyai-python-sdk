@@ -46,8 +46,8 @@ aai.settings.api_key = "your-key"
 - `aai.Transcript` — Result object with `.text`, `.status`, `.utterances`, `.words`, `.chapters`, `.entities`, `.sentiment_analysis`. Methods: `get_sentences()`, `get_paragraphs()`, `export_subtitles_srt()`, `export_subtitles_vtt()`
 - `aai.SyncTranscriber` — Synchronous pre-recorded transcription: audio in, transcript out, one request (no polling). Methods: `transcribe()`, `transcribe_live()`, `open_live()`, `transcribe_async()`, `warm()`
 - `aai.AsyncSyncTranscriber` — Asyncio counterpart of `SyncTranscriber`. Same input types, config, result, and errors; `transcribe()`, `transcribe_live()` and `warm()` are coroutines; `open_live()` returns an `AsyncLiveSession`. Owns an HTTP pool: use `async with` or `await aclose()`, or pass an `aai.AsyncClient` to share one
-- `aai.SyncTranscriptionConfig` — Sync options: `model` (default `universal-3-5-pro`), `prompt`, `keyterms_prompt`, `conversation_context`, `language_codes`, `timestamps`, `sample_rate`, `channels`
-- `aai.SyncTranscriptResponse` — Sync result: `.text`, `.words` (`SyncWord` with `confidence` always, `start`/`end` only when `timestamps=True`), `.confidence`, `.audio_duration_ms`, `.session_id`, `.request_time_ms`, `.post_speech_ms` (live uploads only)
+- `aai.SyncTranscriptionConfig` — Sync options: `model` (default `universal-3-5-pro`), `prompt`, `keyterms_prompt`, `conversation_context`, `language_codes`, `timestamps`, `speaker_labels` (`transcribe()` only), `sample_rate`, `channels`
+- `aai.SyncTranscriptResponse` — Sync result: `.text`, `.words` (`SyncWord` with `confidence` always, `start`/`end` only when `timestamps=True`, `speaker`/`speaker_confidence` only when `speaker_labels=True`), `.confidence`, `.audio_duration_ms`, `.session_id`, `.request_time_ms`, `.post_speech_ms` (live uploads only)
 - `aai.DictationTranscriber` — Dictation API: audio uploaded as it is spoken over one live request, transcript (and optional LLM pass) out. Methods: `open_live()` (push-style `DictationLiveSession`: `write()`/`close()`/`result()`/`abort()`), `transcribe_live()` (iterable, file object, bytes or path), `warm()`. There is no buffered `transcribe()`: every entry point posts to `/v1/transcribe/live`
 - `aai.AsyncDictationTranscriber` — Asyncio counterpart of `DictationTranscriber`; `open_live()` returns an `AsyncDictationLiveSession`. Owns an HTTP pool: use `async with` or `await aclose()`
 - `aai.DictationConfig` — Dictation options: `sample_rate`, `channels`, `language_codes`, `keyterms_prompt`, `llm_instruction`, `llm` (`aai.DictationLLMRequest`: an LLM Gateway request of your own with `{{turn}}`, or a saved prompt by `aai_prompt`; never with `llm_instruction`), `rewrite_mode` (`aai.DictationRewriteMode.fast` default | `smart`). Rejects unknown fields
@@ -160,8 +160,8 @@ never blocks the loop and never loads fully into memory.
 round trip — no job id, no polling, no status enum. It targets the sync API
 (`sync.assemblyai.com`), distinct from `Transcriber`'s async job API. Use it for short
 clips where you want the answer inline; use `Transcriber` for long-form audio, URLs, or
-the rich audio-intelligence features (speaker labels, chapters, sentiment, …) the sync
-API doesn't expose.
+the rich audio-intelligence features (chapters, sentiment, …) the sync API doesn't
+expose.
 
 ```python
 import assemblyai as aai
@@ -218,6 +218,17 @@ config = aai.SyncTranscriptionConfig(timestamps=True)
 result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
 for w in result.words:
     print(w.text, w.start, w.end)  # milliseconds
+```
+
+**Speaker labels**: `speaker_labels=True` labels each word with `speaker` (`A` for the
+first speaker heard, then `B`, …) and `speaker_confidence` (0 to 1, `None` when
+diarization has none). It turns on `timestamps`. `transcribe()` and
+`transcribe_async()` send it to `/v1/transcribe`.
+```python
+config = aai.SyncTranscriptionConfig(speaker_labels=True)
+result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
+for w in result.words:
+    print(w.speaker, w.text)
 ```
 
 **Raw PCM** (S16LE) needs `sample_rate` + `channels`; WAV reads them from its header.
@@ -302,7 +313,9 @@ transcriber.transcribe(b))`. There is no `transcribe_async()` and no thread pool
 **Errors**: failures raise `aai.SyncTranscriptError` with `.status_code`, a
 machine-readable `.error_code` — the snake_cased problem-details `title` from the
 server (`bad_audio`, `audio_too_short`, `audio_too_large`, `capacity_exceeded`,
-`inference_timeout`, …) — and `.retry_after` (seconds) on 429/503. Audio limits: 80 ms–120 s,
+`inference_timeout`, and with `speaker_labels` `speaker_labels_rate_limited` (429),
+`speaker_labels_unavailable` (503), `speaker_labels_failed` (502), …) — and `.retry_after`
+(seconds) on 429/503 when the server sets it. Audio limits: 80 ms–120 s,
 ≤40 MB, 16-bit, mono/stereo, sample rate ∈ {8000, 16000, 22050, 24000, 32000, 44100, 48000}.
 
 **Model**: `config.model` defaults to `"universal-3-5-pro"` and is sent as the `X-AAI-Model`

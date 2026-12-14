@@ -422,7 +422,7 @@ while page.page_details.before_id_of_prev_url is not None:
 
 ### **Sync STT Transcription Examples**
 
-`aai.SyncTranscriber` posts a whole audio file and returns the finished transcript in one round trip — no job id, no polling, no status to check. Use it for short clips where you want the answer inline; use `aai.Transcriber` for long-form audio, URLs, or the rich audio-intelligence features (speaker labels, chapters, sentiment, …) the sync API doesn't expose.
+`aai.SyncTranscriber` posts a whole audio file and returns the finished transcript in one round trip — no job id, no polling, no status to check. Use it for short clips where you want the answer inline; use `aai.Transcriber` for long-form audio, URLs, or the rich audio-intelligence features (chapters, sentiment, …) the sync API doesn't expose.
 
 <details>
   <summary>Transcribe a local file synchronously</summary>
@@ -445,7 +445,8 @@ Every entry point here opens the same connection: the audio is uploaded as a
 stream, and the service transcribes each speech segment as it lands. A clip
 you already have is simply a stream whose bytes are all ready at once, so
 `transcribe()` is the ergonomic shape rather than a different request. Audio
-must be WAV or raw PCM.
+must be WAV or raw PCM. The exception is `transcribe()` with `speaker_labels`,
+which sends the clip in one piece to `/v1/transcribe`.
 
 </details>
 
@@ -512,6 +513,25 @@ result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
 
 for word in result.words:
     print(word.text, word.start, word.end)  # milliseconds
+```
+
+</details>
+
+<details>
+  <summary>Label speakers</summary>
+
+Set `speaker_labels=True` to label each word with its speaker: `speaker` is a letter, `A` for the first speaker heard, then `B`, and so on, and `speaker_confidence` (0 to 1) is `None` when diarization has none for the word. It turns on `timestamps`, which the labels need. Diarization runs alongside transcription, so the request takes the longer of the two.
+
+```python
+import assemblyai as aai
+
+aai.settings.api_key = "<YOUR_API_KEY>"
+
+config = aai.SyncTranscriptionConfig(speaker_labels=True)
+result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
+
+for word in result.words:
+    print(word.speaker, word.text, word.speaker_confidence)
 ```
 
 </details>
@@ -670,7 +690,7 @@ The transcriber owns an HTTP connection pool: use `async with`, or call `await t
 <details>
   <summary>Handle errors</summary>
 
-Failures raise `aai.SyncTranscriptError` with the HTTP `status_code`, a machine-readable `error_code` (`bad_audio`, `audio_too_short`, `audio_too_large`, `capacity_exceeded`, …), and `retry_after` (seconds) on 429/503 responses.
+Failures raise `aai.SyncTranscriptError` with the HTTP `status_code`, a machine-readable `error_code` (`bad_audio`, `audio_too_short`, `audio_too_large`, `capacity_exceeded`, …), and `retry_after` (seconds) on 429/503 responses. A request with `speaker_labels` can also fail with `speaker_labels_rate_limited` (429), `speaker_labels_unavailable` (503) or `speaker_labels_failed` (502); the 429 and 503 carry `retry_after` when the server sets it.
 
 ```python
 import assemblyai as aai

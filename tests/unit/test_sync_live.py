@@ -1014,9 +1014,9 @@ def test_async_open_live_needs_a_running_loop():
 def test_complete_audio_goes_over_the_live_connection(httpx_mock: HTTPXMock):
     """`transcribe()` opens the same connection `transcribe_live()` does.
 
-    There is one request shape in this client: a complete clip is a stream
-    whose bytes happen to all be ready, so it takes the streamed endpoint and
-    the chunked framing rather than a second, buffered path.
+    Without speaker labels, a complete clip is a stream whose bytes happen to
+    all be ready, so it takes the streamed endpoint and the chunked framing
+    rather than a second, buffered path.
     """
     httpx_mock.add_response(url=STREAM_URL, json=_OK_RESPONSE)
 
@@ -1046,11 +1046,11 @@ async def test_async_complete_audio_goes_over_the_live_connection(
 
 
 def test_the_buffered_endpoint_is_never_requested(httpx_mock: HTTPXMock):
-    """No entry point on this client posts to `/v1/transcribe`.
+    """Without speaker labels, no entry point posts to `/v1/transcribe`.
 
-    The path is still exported for the legacy `assemblyai.sync_api` surface,
-    and the service still serves it — but nothing here sends to it, so a
-    mocked buffered endpoint goes unused whichever way audio is submitted.
+    Only a `transcribe()` that asks for speaker labels sends there, so a
+    mocked buffered endpoint goes unused whichever way unlabelled audio is
+    submitted.
     """
     # One registration per call rather than a reusable one: the `is_reusable`
     # kwarg postdates the oldest pytest-httpx the matrix tests against.
@@ -1067,3 +1067,23 @@ def test_the_buffered_endpoint_is_never_requested(httpx_mock: HTTPXMock):
 
     requested = {str(request.url) for request in httpx_mock.get_requests()}
     assert requested == {STREAM_URL}
+
+
+# --- speaker labels ---------------------------------------------------------
+
+
+def test_open_live_leaves_out_speaker_labels_false(monkeypatch):
+    # Given a fake transport that records the config part
+    seen = _fake_live(monkeypatch, api, _drain)
+
+    # When a session is opened with speaker labels explicitly off
+    config = aai.SyncTranscriptionConfig(
+        sample_rate=16000, channels=1, speaker_labels=False
+    )
+    with aai.SyncTranscriber() as transcriber:
+        with transcriber.open_live(config) as session:
+            session.write(b"\x00\x01")
+        session.result()
+
+    # Then the field is left out, as off is the server's default
+    assert seen["config"] == {"sample_rate": 16000, "channels": 1}

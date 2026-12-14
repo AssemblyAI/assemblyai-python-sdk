@@ -15,6 +15,7 @@ from assemblyai.types import (
 aai.settings.api_key = "test"
 
 TRANSCRIBE_URL = f"{aai.settings.sync_base_url}/v1/transcribe/live"
+LABELLED_URL = f"{aai.settings.sync_base_url}/v1/transcribe"
 WARM_URL = f"{aai.settings.sync_base_url}/v1/warm"
 
 _OK_RESPONSE = {
@@ -30,12 +31,37 @@ _OK_RESPONSE = {
 }
 
 
+_LABELLED_RESPONSE = {
+    **_OK_RESPONSE,
+    "words": [
+        {
+            "text": "hello",
+            "start": 0,
+            "end": 200,
+            "confidence": 0.9,
+            "speaker": "A",
+            "speaker_confidence": 0.82,
+        },
+        {"text": "world", "start": 220, "end": 400, "confidence": 0.95, "speaker": "B"},
+    ],
+}
+
+
 def _mock_ok(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
         url=TRANSCRIBE_URL,
         method="POST",
         status_code=httpx.codes.OK,
         json=_OK_RESPONSE,
+    )
+
+
+def _mock_labelled(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(
+        url=LABELLED_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        json=_LABELLED_RESPONSE,
     )
 
 
@@ -268,6 +294,128 @@ def test_transcribe_parses_words_without_timestamps(httpx_mock: HTTPXMock):
     assert result.words[0].start is None
     assert result.words[0].end is None
     assert result.words[1].confidence == 0.95
+
+
+def test_speaker_labels_post_to_the_transcribe_endpoint(httpx_mock: HTTPXMock):
+    # Given a mocked /v1/transcribe endpoint
+    _mock_labelled(httpx_mock)
+
+    # When transcribing with speaker labels
+    config = aai.SyncTranscriptionConfig(speaker_labels=True)
+    aai.SyncTranscriber().transcribe(b"RIFFfake-wav-bytes", config=config)
+
+    # Then the request goes to /v1/transcribe rather than the live endpoint
+    request = httpx_mock.get_requests()[0]
+    assert str(request.url) == LABELLED_URL
+    assert request.headers["X-AAI-Model"] == "universal-3-5-pro"
+    # And as one sized body, the framing that endpoint is built for
+    assert request.headers["content-length"] == str(len(request.read()))
+    assert "transfer-encoding" not in request.headers
+    # And the config part carries the flag ahead of the audio
+    body = request.read()
+    assert b'"speaker_labels": true' in body
+    assert body.index(b'name="config"') < body.index(b'name="audio"')
+    assert b"RIFFfake-wav-bytes" in body
+    assert b'"model"' not in body
+
+
+def test_transcribe_parses_speaker_labels(httpx_mock: HTTPXMock):
+    # Given a labelled response, one word without a speaker confidence
+    _mock_labelled(httpx_mock)
+
+    # When transcribing with speaker labels
+    config = aai.SyncTranscriptionConfig(speaker_labels=True)
+    result = aai.SyncTranscriber().transcribe(b"RIFFfake-wav-bytes", config=config)
+
+    # Then each word carries its speaker, and a missing confidence is None
+    assert [w.speaker for w in result.words] == ["A", "B"]
+    assert result.words[0].speaker_confidence == 0.82
+    assert result.words[1].speaker_confidence is None
+
+
+def test_words_without_speaker_labels_have_no_speaker(httpx_mock: HTTPXMock):
+    # Given an unlabelled response
+    _mock_ok(httpx_mock)
+
+    # When transcribing without speaker labels
+    result = aai.SyncTranscriber().transcribe(b"RIFFfake-wav-bytes")
+
+    # Then the speaker fields are None rather than a parse failure
+    assert [w.speaker for w in result.words] == [None, None]
+    assert [w.speaker_confidence for w in result.words] == [None, None]
+
+
+def test_speaker_labels_false_is_left_out(httpx_mock: HTTPXMock):
+    # Given a mocked live endpoint
+    _mock_ok(httpx_mock)
+
+    # When transcribing with speaker labels explicitly off
+    config = aai.SyncTranscriptionConfig(speaker_labels=False)
+    aai.SyncTranscriber().transcribe(b"RIFFfake-wav-bytes", config=config)
+
+    # Then the request takes the live endpoint without the field, which
+    # defaults to off on the server
+    request = httpx_mock.get_requests()[0]
+    assert str(request.url) == TRANSCRIBE_URL
+    assert b"speaker_labels" not in request.read()
+
+
+def test_default_config_speaker_labels_route_transcribe_and_transcribe_async(
+    httpx_mock: HTTPXMock,
+):
+    # Given a transcriber whose default config asks for speaker labels
+    _mock_labelled(httpx_mock)
+    _mock_labelled(httpx_mock)
+    transcriber = aai.SyncTranscriber(
+        config=aai.SyncTranscriptionConfig(speaker_labels=True)
+    )
+
+    # When transcribing without a per-call config, inline and on a worker
+    transcriber.transcribe(b"RIFFfake-wav-bytes")
+    transcriber.transcribe_async(b"RIFFfake-wav-bytes").result()
+
+    # Then both calls take the labelled endpoint
+    requested = [str(request.url) for request in httpx_mock.get_requests()]
+    assert requested == [LABELLED_URL, LABELLED_URL]
+
+
+@pytest.mark.parametrize(
+    "status, title, retry_after_header, error_code, retry_after",
+    [
+        (429, "Speaker Labels Rate Limited", "2", "speaker_labels_rate_limited", 2),
+        (503, "Speaker Labels Unavailable", "1", "speaker_labels_unavailable", 1),
+        (503, "Speaker Labels Unavailable", None, "speaker_labels_unavailable", None),
+        (502, "Speaker Labels Failed", None, "speaker_labels_failed", None),
+    ],
+)
+def test_speaker_label_errors_map_to_sync_transcript_error(
+    httpx_mock: HTTPXMock,
+    status,
+    title,
+    retry_after_header,
+    error_code,
+    retry_after,
+):
+    # Given a speaker-label failure, with Retry-After when the server sets one
+    httpx_mock.add_response(
+        url=LABELLED_URL,
+        method="POST",
+        status_code=status,
+        json={"status": status, "title": title, "detail": "diarization"},
+        headers={"Retry-After": retry_after_header} if retry_after_header else None,
+    )
+
+    # When transcribing with speaker labels, Then a SyncTranscriptError carries
+    # the status, the snake_cased title, and retry_after when it was set
+    config = aai.SyncTranscriptionConfig(speaker_labels=True)
+    with pytest.raises(aai.SyncTranscriptError) as exc_info:
+        aai.SyncTranscriber().transcribe(b"RIFFfake-wav-bytes", config=config)
+
+    error = exc_info.value
+    assert error.status_code == status
+    assert error.error_code == error_code
+    assert error.retry_after == retry_after
+    assert "diarization" in str(error)
 
 
 def test_transcribe_pcm_sends_pcm_part_and_rate(httpx_mock: HTTPXMock):

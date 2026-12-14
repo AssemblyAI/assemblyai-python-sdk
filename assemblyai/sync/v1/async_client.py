@@ -274,7 +274,9 @@ class AsyncSyncTranscriber:
         """
         Transcribes audio and returns the finished transcript.
 
-        Reads path and file-object input off the event loop.
+        Reads path and file-object input off the event loop. With
+        `speaker_labels` set on the config, each word in the result carries
+        `speaker` and `speaker_confidence`.
 
         Args:
             data: A local file path, raw audio bytes, or a binary file object.
@@ -301,7 +303,8 @@ class AsyncSyncTranscriber:
             audio_content_type=content_type,
             model=config.model,
             config=_config_to_json(config),
-            # The live timeout: this rides the same streamed connection.
+            # The live timeout bounds each socket write and read rather than
+            # the request end to end.
             timeout=self._client.settings.sync_live_http_timeout,
         )
 

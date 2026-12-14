@@ -11,9 +11,12 @@ import httpx
 from ... import types
 from ..._multipart import AsyncAudioChunks, StreamingMultipartEncoder, aiter_chunks
 from .api import (
+    ENDPOINT_TRANSCRIBE,
     ENDPOINT_TRANSCRIBE_LIVE,
     MODEL_HEADER,
     _error_from_response,
+    _sized_body,
+    _wants_speaker_labels,
 )
 
 __all__ = ["transcribe", "transcribe_live"]
@@ -34,8 +37,23 @@ async def transcribe(
     Posts a transcription request for audio that is already complete.
 
     The asyncio counterpart of `api.transcribe`: the same single-chunk send
-    over the live connection, which is the only one this client opens.
+    over the live connection, or one sized body to `/v1/transcribe` for a
+    request that asks for speaker labels.
     """
+    if _wants_speaker_labels(config):
+        body, content_type = _sized_body(config, audio, filename, audio_content_type)
+        response = await client.post(
+            base_url.rstrip("/") + ENDPOINT_TRANSCRIBE,
+            content=body,
+            headers={MODEL_HEADER: model, "Content-Type": content_type},
+            timeout=timeout,
+        )
+
+        if response.status_code != httpx.codes.OK:
+            raise _error_from_response(response)
+
+        return types.SyncTranscriptResponse.parse_obj(response.json())
+
     return await transcribe_live(
         client,
         base_url=base_url,
