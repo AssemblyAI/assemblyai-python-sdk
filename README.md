@@ -957,7 +957,7 @@ except aai.DictationError as error:
 
 ### **Text-to-Speech Examples**
 
-`aai.TextToSpeech` speaks one text per HTTP request on the Text-to-Speech API. `synthesize()` returns the complete audio; `stream()` returns it as the API generates it, so playback can start long before the sentence ends. A text is 1 to 5,000 characters. Options go in a `TTSConfig`: the `voice_id` (a voice of the AssemblyAI voice library by its slug, such as `aai-kyla`, `aai-jane`, `aai-alba`, `aai-anna`, `aai-charles`, `aai-eve`, `aai-george`, `aai-jean`, `aai-mary`, `aai-michael`, `aai-paul`, `aai-vera` and thousands more; or a voice cloned by your account, by its UUID or slug), the `model_id` (`assemblyai-tts-1-1`, the default, for 25 languages, or `assemblyai-tts-1` for six; best left out), the `language` by its English name (`english`, `spanish`, `german`, `french`, `italian` and `portuguese` on both models; `japanese`, `vietnamese`, `chinese`, `swedish`, `dutch`, `russian`, `danish`, `hindi`, `arabic`, `norwegian`, `romanian`, `finnish`, `korean`, `urdu`, `catalan`, `hebrew`, `turkish`, `cantonese` and `afrikaans` on `assemblyai-tts-1-1`), the `sample_rate` (8000, 16000, 22050, 24000 by default, 44100, 48000), the `encoding` (`pcm_s16le` by default, `pcm_mulaw`/`pcm_alaw` for telephony, `mp3`) and the `container` (`raw` or `wav`). A per-call `TTSConfig` replaces the client's default config whole. Without a `voice_id`, a request speaks with the default voice of its language: `aai-kyla` in English (also when `language` is left out), `aai-antonioluis` in Spanish, `aai-magdalena` in German, `aai-giada` in Italian, `aai-nelson` in Portuguese and `aai-donatien` in French. The defaults may change: name a voice with `voice_id` to keep the same one. Voices are created and managed in the AssemblyAI dashboard.
+`aai.TextToSpeech` speaks one text per HTTP request on the Text-to-Speech API. `synthesize()` returns the complete audio; `stream()` returns it as the API generates it, so playback can start long before the sentence ends. A text is 1 to 5,000 characters. Options go in a `TTSConfig`: the `voice_id` (a voice of the AssemblyAI voice library by its slug, such as `aai-montgomery`, `aai-jane`, `aai-alba`, `aai-anna`, `aai-charles`, `aai-eve`, `aai-george`, `aai-jean`, `aai-mary`, `aai-michael`, `aai-paul`, `aai-vera` and thousands more; or a voice cloned by your account, by its UUID or slug), the `model_id` (`assemblyai-tts-1-1`, the default, for 25 languages, or `assemblyai-tts-1` for six; best left out), the `language` by its English name (`english`, `spanish`, `german`, `french`, `italian` and `portuguese` on both models; `japanese`, `vietnamese`, `chinese`, `swedish`, `dutch`, `russian`, `danish`, `hindi`, `arabic`, `norwegian`, `romanian`, `finnish`, `korean`, `urdu`, `catalan`, `hebrew`, `turkish`, `cantonese` and `afrikaans` on `assemblyai-tts-1-1`), the `sample_rate` (8000, 16000, 22050, 24000 by default, 44100, 48000), the `encoding` (`pcm_s16le` by default, `pcm_mulaw`/`pcm_alaw` for telephony, `mp3`) and the `container` (`raw` or `wav`). A per-call `TTSConfig` replaces the client's default config whole. Without a `voice_id`, a request speaks with the default voice of its language (English when `language` is left out), such as `aai-antonioluis` in Spanish, `aai-magdalena` in German, `aai-giada` in Italian, `aai-nelson` in Portuguese and `aai-donatien` in French. The defaults may change: name a voice with `voice_id` to keep the same one. Voices are created and managed in the AssemblyAI dashboard.
 
 Requests go to `aai.settings.tts_base_url`, `https://tts.us.assemblyai.com` by default; set it to `https://tts.eu.assemblyai.com` to keep them in the EU data zone. They share a connection pool of their own that keeps an idle connection for 120 seconds by default, so a request that follows the previous one within that time, such as a voice agent's next sentence, reuses its connection instead of opening a new one. If you set `aai.settings.keepalive_expiry` shorter than that, this pool uses it too; `aai.settings.tts_keepalive_expiry` sets this pool's idle time on its own. A client you pass as `client=` stays yours to close: `client.close()` closes both of its pools.
 
@@ -973,7 +973,7 @@ tts = aai.TextToSpeech()
 
 response = tts.synthesize(
     "Hello from AssemblyAI.",
-    aai.TTSConfig(voice_id="aai-jane", container=aai.TTSContainer.wav),
+    aai.TTSConfig(voice_id="aai-montgomery", container=aai.TTSContainer.wav),
 )
 # A config given per call replaces the client's default config whole.
 
@@ -1112,7 +1112,7 @@ import assemblyai as aai
 
 aai.settings.api_key = "<YOUR_API_KEY>"
 
-with aai.TTSSession(config=aai.TTSConfig(voice_id="aai-jane")) as session:
+with aai.TTSSession(config=aai.TTSConfig(voice_id="aai-montgomery")) as session:
     for sentence in llm_reply_sentences():
         for chunk in session.speak(sentence):  # raw 24 kHz 16-bit mono PCM
             play(chunk)
@@ -1123,7 +1123,7 @@ print("spoken:", session.termination)  # the session's summary
 Streaming the text in as it is generated, with a barge-in:
 
 ```python
-with aai.TTSSession(config=aai.TTSConfig(voice_id="aai-jane")) as session:
+with aai.TTSSession(config=aai.TTSConfig(voice_id="aai-montgomery")) as session:
     for token in llm_tokens():
         session.generate(token)  # joined exactly as sent: include the spaces
     request = session.flush()  # the request's flush_id; audio may start before this
@@ -1150,7 +1150,7 @@ For a session opened on a user's device, pass a temporary token instead of the k
 The asyncio twin is `aai.AsyncTTSSession`:
 
 ```python
-async with aai.AsyncTTSSession(config=aai.TTSConfig(voice_id="aai-jane")) as session:
+async with aai.AsyncTTSSession(config=aai.TTSConfig(voice_id="aai-montgomery")) as session:
     async for chunk in session.speak("Hello there."):
         await play(chunk)
     await session.generate("Streamed ")
@@ -1174,6 +1174,81 @@ response = tts.synthesize(
 )
 print(response.voice_expires_at)  # Unix seconds
 ```
+
+</details>
+
+### **Diarization Examples**
+
+`aai.Diarizer` labels the speakers in an audio file with one request to the Diarization API (`POST /v1/diarize`). Pass the audio with its transcript to get each word's speaker and the utterances; leave the transcript out to get only the speaker turns, so diarization can run alongside transcription instead of after it. Speakers are labelled `A`, `B`, and so on, up to 8.
+
+The audio is a local path, bytes or a binary file object (not a URL). Its Content-Type, which picks the decoder, comes from the file extension: `audio/wav`, `audio/mpeg`, `audio/aac`, `audio/mp4`, `audio/x-m4a` (`.m4a`), `audio/ogg`, `audio/opus`, `audio/flac`, `audio/webm`, or `audio/pcm` for `.pcm`/`.raw` and whenever `sample_rate`/`channels` are set on the `DiarizationConfig`. Audio with no known extension is sent as WAV; pass `content_type=` to set it yourself. `DiarizationConfig` takes `sample_rate` and `channels` (raw PCM only), and rejects unknown fields. Do not set them for WAV or compressed audio: the file is then sent as raw PCM.
+
+Requests go to `aai.settings.diarization_base_url`, `https://diarization.assemblyai.com` by default; set it to `https://diarization.us.assemblyai.com` or `https://diarization.eu.assemblyai.com` to keep them in the US or EU data zone.
+
+<details>
+  <summary>Label the words of a sync transcript</summary>
+
+```python
+import assemblyai as aai
+
+aai.settings.api_key = "<YOUR_API_KEY>"
+
+# Word timestamps are needed to place each word: request them.
+transcript = aai.SyncTranscriber().transcribe(
+    "./call.wav", config=aai.SyncTranscriptionConfig(timestamps=True)
+)
+
+result = aai.Diarizer().diarize("./call.wav", transcript=transcript)
+
+for utterance in result.utterances:
+    print(f"Speaker {utterance.speaker}: {utterance.text}")
+
+for word in result.words:
+    print(word.text, word.start, word.end, word.speaker, word.speaker_confidence)
+```
+
+`transcript` also takes a dict with a `words` list, or the list of words alone, each with `text`, `start` and `end` in milliseconds and an optional `confidence`; other fields are ignored. A word without timings gets them from the words next to it. If no word has timings, `diarize()` raises `ValueError` before it sends the audio. An empty list returns empty results.
+
+</details>
+
+<details>
+  <summary>Speaker turns only (no transcript)</summary>
+
+```python
+result = aai.Diarizer().diarize(
+    pcm_bytes,
+    config=aai.DiarizationConfig(sample_rate=16000, channels=1),
+)
+
+print(result.speakers)  # ["A", "B"]
+for segment in result.segments:
+    print(segment.speaker, segment.start, segment.end, segment.speaker_confidence)
+```
+
+Without a transcript, `words` and `utterances` are empty and `segments` and `speakers` are filled.
+
+</details>
+
+<details>
+  <summary>Asyncio and errors</summary>
+
+```python
+import asyncio
+import assemblyai as aai
+
+async def main():
+    async with aai.AsyncDiarizer() as diarizer:
+        try:
+            result = await diarizer.diarize("./call.mp3")
+        except aai.DiarizationError as error:
+            print(error.status_code, error.error_code, error)
+            return
+        print(result.speakers, result.audio_duration_ms)
+
+asyncio.run(main())
+```
+
+`aai.AsyncDiarizer` owns an HTTP pool: use `async with` or `await aclose()`, or pass an `aai.AsyncClient` to share one. Refusals raise `aai.DiarizationError` with the HTTP `status_code`, the snake_cased problem `title` as `error_code` (`unauthorized` for a missing or invalid key, `bad_request` for an unknown config field or a transcript without `words`, `audio_too_large`, `unsupported_media_type`, `capacity_exceeded`, `inference_timeout`), and `retry_after` when the API sends `Retry-After`. A `408` means that the upload took too long. A `429` means that the account sent too many requests: wait `retry_after` seconds, then try again. Requests wait up to `aai.settings.diarization_http_timeout` (330 s by default).
 
 </details>
 
@@ -2309,6 +2384,7 @@ All custom SDK exceptions inherit from `aai.AssemblyAIError`, except the streami
 | `aai.TranscriptError` | Raised when a prerecorded transcript API call fails at the HTTP level or polling times out. | `status_code: Optional[int]` |
 | `aai.SyncTranscriptError` | Raised when synchronous transcription fails (`aai.SyncTranscriber`). | `status_code: Optional[int]`, `error_code: Optional[str]`, `retry_after: Optional[int]` |
 | `aai.TTSError` | Raised when a Text-to-Speech request fails (`aai.TextToSpeech`) or a session is refused or fails (`aai.TTSSession`, where `status_code` is `None`, `request_id` is the session id and `body["close_code"]` is the WebSocket close code). | `status_code: Optional[int]`, `error_code: Optional[str]`, `param: Optional[str]`, `request_id: Optional[str]`, `retryable: Optional[bool]`, `retry_after: Optional[int]`, `errors: Optional[List[Dict[str, Optional[str]]]]`, `body: Optional[dict]` |
+| `aai.DiarizationError` | Raised when a Diarization API request fails (`aai.Diarizer`, `aai.AsyncDiarizer`). | `status_code: Optional[int]`, `error_code: Optional[str]`, `retry_after: Optional[int]` |
 | `assemblyai.types.RedactedAudioIncompleteError` | Raised when requesting redacted audio before processing completes. | `status_code: Optional[int]` |
 | `assemblyai.types.RedactedAudioExpiredError` | Raised when requesting redacted audio that has expired and is no longer available. | `status_code: Optional[int]` |
 | `assemblyai.types.RedactedAudioUnavailableError` | Raised when requesting redacted audio that is unavailable at the given URL. | `status_code: Optional[int]` |
