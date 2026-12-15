@@ -102,9 +102,18 @@ def resolve_format(
 
 
 def _config_to_json(config: types.SyncTranscriptionConfig) -> Optional[dict]:
-    """Serializes the config to the JSON `config` part, dropping the routing model."""
+    """
+    Serializes the config to the JSON `config` part, dropping the routing model.
 
-    return _audio._config_to_json(config, exclude=("model",))
+    `speaker_labels` is sent only when `True`. `False` is the server's
+    default, and a server without the option rejects the field whatever its
+    value.
+    """
+
+    exclude: Tuple[str, ...] = ("model",)
+    if not config.speaker_labels:
+        exclude += ("speaker_labels",)
+    return _audio._config_to_json(config, exclude=exclude)
 
 
 def check_chunks(data: object, *, allow_async: bool = False) -> None:

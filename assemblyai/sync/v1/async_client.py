@@ -274,7 +274,9 @@ class AsyncSyncTranscriber:
         """
         Transcribes audio and returns the finished transcript.
 
-        Reads path and file-object input off the event loop.
+        Reads path and file-object input off the event loop. With
+        `speaker_labels` set on the config, each word in the result carries
+        `speaker` and `speaker_confidence`.
 
         Args:
             data: A local file path, raw audio bytes, or a binary file object.
@@ -328,6 +330,10 @@ class AsyncSyncTranscriber:
         The caller must keep producing: an upload that goes silent for long
         enough is aborted server-side. Stop by ending the iterator, not by
         pausing it.
+
+        With `speaker_labels` set on the config, diarization needs the whole
+        clip, so it starts once the audio ends and the wait after the last
+        chunk includes it.
 
         Args:
             data: An async iterable of audio chunks, a file object, or a plain

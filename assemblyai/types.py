@@ -106,6 +106,11 @@ class SyncTranscriptError(AssemblyAIError):
     `capacity_exceeded`, `inference_timeout`) — when present, and
     `retry_after` (seconds) for 429/503 responses that include a
     `Retry-After` header.
+
+    A request with `speaker_labels` can also fail with
+    `speaker_labels_rate_limited` (429), `speaker_labels_unavailable` (503)
+    or `speaker_labels_failed` (502). The 429 and 503 carry `retry_after`
+    when the server sets it.
     """
 
     def __init__(
@@ -2958,6 +2963,7 @@ class SyncTranscriptionConfig(BaseModel):
 
     `prompt`, `keyterms_prompt`, `conversation_context`, and `language_codes` shape
     the transcript; `timestamps` opts into per-word `start`/`end` timings;
+    `speaker_labels` labels each word with its speaker;
     `sample_rate` and `channels` are required only for raw PCM audio (WAV
     carries them in its header). `model` selects the sync speech model and is
     sent as the `X-AAI-Model` routing header, not in the request body.
@@ -3004,6 +3010,12 @@ class SyncTranscriptionConfig(BaseModel):
     """Whether to compute per-word `start`/`end` timestamps. When `True`,
     words carry accurate timestamps at a small latency cost. Defaults to
     `False`: no timestamps are returned."""
+
+    speaker_labels: Optional[bool] = None
+    """Whether to label each word with its speaker (`SyncWord.speaker`,
+    `SyncWord.speaker_confidence`). Turns on `timestamps`, which the labels
+    need. Diarization needs the whole clip, so it starts once the audio ends
+    and the wait for the transcript includes it. Defaults to `False`."""
 
     if pydantic_v2:
 
@@ -3056,7 +3068,9 @@ class SyncWord(BaseModel):
     """A single word in a sync transcript.
 
     `start`/`end` are in milliseconds and present only when the request set
-    `timestamps=True`; otherwise they are `None`.
+    `timestamps=True` (or `speaker_labels=True`); otherwise they are `None`.
+    `speaker`/`speaker_confidence` are present only when the request set
+    `speaker_labels=True`.
     """
 
     text: str
@@ -3071,6 +3085,15 @@ class SyncWord(BaseModel):
     confidence: float
     "Word confidence in the range 0-1."
 
+    speaker: Optional[str] = None
+    """The speaker of the word: a letter, `A` for the first speaker heard,
+    then `B`, and so on. `None` unless `speaker_labels` was requested."""
+
+    speaker_confidence: Optional[float] = None
+    """Confidence in `speaker`, in the range 0-1. `None` unless
+    `speaker_labels` was requested, and when diarization has none for the
+    word."""
+
 
 class SyncTranscriptResponse(BaseModel):
     """The result of a synchronous transcription request."""
@@ -3080,7 +3103,8 @@ class SyncTranscriptResponse(BaseModel):
 
     words: List[SyncWord] = Field(default_factory=list)
     """Per-word confidence, plus `start`/`end` timings when the request set
-    `timestamps=True`."""
+    `timestamps=True`, and `speaker`/`speaker_confidence` when it set
+    `speaker_labels=True`."""
 
     confidence: float
     "Overall transcript confidence in the range 0-1."

@@ -271,6 +271,9 @@ class SyncTranscriber:
         """
         Transcribes audio and returns the finished transcript.
 
+        With `speaker_labels` set on the config, each word in the result
+        carries `speaker` and `speaker_confidence`.
+
         Args:
             data: A local file path, raw audio bytes, or a binary file object.
                 Raw PCM also requires `sample_rate` and `channels` on the config.
@@ -280,6 +283,14 @@ class SyncTranscriber:
         Raises:
             TypeError: if `config` is not a `SyncTranscriptionConfig`.
             SyncTranscriptError: if the request fails.
+
+        Example:
+            ```python
+            config = aai.SyncTranscriptionConfig(speaker_labels=True)
+            result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
+            for word in result.words:
+                print(word.speaker, word.text)
+            ```
         """
         check_config(type(self).__name__, config)
 
@@ -332,6 +343,10 @@ class SyncTranscriber:
         The caller must keep producing: an upload that goes silent for long
         enough is aborted server-side. Stop by ending the iterator, not by
         pausing it.
+
+        With `speaker_labels` set on the config, diarization needs the whole
+        clip, so it starts once the audio ends and the wait after the last
+        chunk includes it.
 
         Args:
             data: An iterable of audio chunks, or a binary file object read as
