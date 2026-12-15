@@ -1,4 +1,4 @@
-from typing import Callable, Iterator, Optional, Tuple
+from typing import Callable, Iterator, Optional
 
 import httpx
 
@@ -8,14 +8,12 @@ from ..._multipart import AudioChunks, StreamingMultipartEncoder, iter_chunks
 # Canonical paths since the sync API gained a /v1 prefix (#18103); the
 # unprefixed routes remain served for SDK versions that predate it.
 #
-# `/v1/transcribe/live` is the endpoint this client posts audio to, except a
-# `transcribe()` that asks for speaker labels. It is also served at
-# `/v1/transcribe/stream`, the path it shipped under, so an older deployment
-# still answers there — but `live` is its name.
+# `/v1/transcribe/live` is the one endpoint this client posts audio to. It is
+# also served at `/v1/transcribe/stream`, the path it shipped under, so an
+# older deployment still answers there — but `live` is its name.
 ENDPOINT_TRANSCRIBE_LIVE = "/v1/transcribe/live"
-# The buffered endpoint, which `transcribe()` posts to when the request asks
-# for speaker labels. Also exported through the legacy `assemblyai.sync_api`
-# shim.
+# The buffered endpoint. Still served, and still exported through the legacy
+# `assemblyai.sync_api` shim, but nothing here requests it.
 ENDPOINT_TRANSCRIBE = "/v1/transcribe"
 ENDPOINT_WARM = "/v1/warm"
 MODEL_HEADER = "X-AAI-Model"
@@ -80,36 +78,6 @@ def _error_from_response(
     )
 
 
-def _wants_speaker_labels(config: Optional[dict]) -> bool:
-    """Whether the `config` part asks for speaker labels (`/v1/transcribe` only)."""
-
-    return bool(config and config.get("speaker_labels"))
-
-
-def _sized_body(
-    config: Optional[dict],
-    audio: bytes,
-    filename: str,
-    audio_content_type: str,
-) -> Tuple[bytes, str]:
-    """
-    Encodes a whole clip and its config as one multipart body.
-
-    The body is `bytes`, so httpx sends it with a `Content-Length` rather than
-    chunked.
-
-    Returns: `(body, content_type)`, the body and its `Content-Type` header.
-    """
-    encoder = StreamingMultipartEncoder()
-    body = (
-        encoder.config_part(config)
-        + encoder.audio_header(filename, audio_content_type)
-        + audio
-        + encoder.closing()
-    )
-    return body, encoder.content_type
-
-
 def transcribe(
     client: httpx.Client,
     *,
@@ -126,9 +94,9 @@ def transcribe(
 
     Sends it over the same live connection `transcribe_live` uses, as a single
     chunk: audio that already exists is a stream whose bytes are all ready at
-    once, and the server transcribes each speech segment as it lands. A
-    request for speaker labels goes to `/v1/transcribe` instead, as one sized
-    body.
+    once. There is one request shape in this client, so a complete clip and a
+    live capture reach the service the same way, and the server transcribes
+    each speech segment as it lands either way.
 
     Args:
         client: the HTTP client (carries the `Authorization` header).
@@ -144,20 +112,6 @@ def transcribe(
 
     Raises: `SyncTranscriptError` on any non-200 response.
     """
-    if _wants_speaker_labels(config):
-        body, content_type = _sized_body(config, audio, filename, audio_content_type)
-        response = client.post(
-            base_url.rstrip("/") + ENDPOINT_TRANSCRIBE,
-            content=body,
-            headers={MODEL_HEADER: model, "Content-Type": content_type},
-            timeout=timeout,
-        )
-
-        if response.status_code != httpx.codes.OK:
-            raise _error_from_response(response)
-
-        return types.SyncTranscriptResponse.parse_obj(response.json())
-
     return transcribe_live(
         client,
         base_url=base_url,

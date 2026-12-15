@@ -106,8 +106,8 @@ def _config_to_json(config: types.SyncTranscriptionConfig) -> Optional[dict]:
     Serializes the config to the JSON `config` part, dropping the routing model.
 
     `speaker_labels` is sent only when `True`. `False` is the server's
-    default, and an endpoint that does not take the field rejects it whatever
-    its value.
+    default, and a server without the option rejects the field whatever its
+    value.
     """
 
     exclude: Tuple[str, ...] = ("model",)
@@ -197,7 +197,8 @@ class _SyncTranscriberImpl:
             audio_content_type=content_type,
             model=config.model,
             config=_config_to_json(config),
-            # The live timeout bounds each socket write and read rather than
+            # The live timeout: this rides the same streamed connection, whose
+            # per-operation shape bounds each socket write and read rather than
             # the request end to end.
             timeout=self._client.settings.sync_live_http_timeout,
         )

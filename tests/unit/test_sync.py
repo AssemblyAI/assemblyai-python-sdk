@@ -15,7 +15,6 @@ from assemblyai.types import (
 aai.settings.api_key = "test"
 
 TRANSCRIBE_URL = f"{aai.settings.sync_base_url}/v1/transcribe/live"
-LABELLED_URL = f"{aai.settings.sync_base_url}/v1/transcribe"
 WARM_URL = f"{aai.settings.sync_base_url}/v1/warm"
 
 _OK_RESPONSE = {
@@ -58,7 +57,7 @@ def _mock_ok(httpx_mock: HTTPXMock) -> None:
 
 def _mock_labelled(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(
-        url=LABELLED_URL,
+        url=TRANSCRIBE_URL,
         method="POST",
         status_code=httpx.codes.OK,
         json=_LABELLED_RESPONSE,
@@ -296,27 +295,19 @@ def test_transcribe_parses_words_without_timestamps(httpx_mock: HTTPXMock):
     assert result.words[1].confidence == 0.95
 
 
-def test_speaker_labels_post_to_the_transcribe_endpoint(httpx_mock: HTTPXMock):
-    # Given a mocked /v1/transcribe endpoint
+def test_speaker_labels_are_sent_in_the_config_part(httpx_mock: HTTPXMock):
+    # Given a mocked sync endpoint
     _mock_labelled(httpx_mock)
 
     # When transcribing with speaker labels
     config = aai.SyncTranscriptionConfig(speaker_labels=True)
     aai.SyncTranscriber().transcribe(b"RIFFfake-wav-bytes", config=config)
 
-    # Then the request goes to /v1/transcribe rather than the live endpoint
+    # Then the config part carries the flag, on the connection every other
+    # request takes
     request = httpx_mock.get_requests()[0]
-    assert str(request.url) == LABELLED_URL
-    assert request.headers["X-AAI-Model"] == "universal-3-5-pro"
-    # And as one sized body, the framing that endpoint is built for
-    assert request.headers["content-length"] == str(len(request.read()))
-    assert "transfer-encoding" not in request.headers
-    # And the config part carries the flag ahead of the audio
-    body = request.read()
-    assert b'"speaker_labels": true' in body
-    assert body.index(b'name="config"') < body.index(b'name="audio"')
-    assert b"RIFFfake-wav-bytes" in body
-    assert b'"model"' not in body
+    assert str(request.url) == TRANSCRIBE_URL
+    assert b'"speaker_labels": true' in request.read()
 
 
 def test_transcribe_parses_speaker_labels(httpx_mock: HTTPXMock):
@@ -346,23 +337,18 @@ def test_words_without_speaker_labels_have_no_speaker(httpx_mock: HTTPXMock):
 
 
 def test_speaker_labels_false_is_left_out(httpx_mock: HTTPXMock):
-    # Given a mocked live endpoint
+    # Given a mocked sync endpoint
     _mock_ok(httpx_mock)
 
     # When transcribing with speaker labels explicitly off
     config = aai.SyncTranscriptionConfig(speaker_labels=False)
     aai.SyncTranscriber().transcribe(b"RIFFfake-wav-bytes", config=config)
 
-    # Then the request takes the live endpoint without the field, which
-    # defaults to off on the server
-    request = httpx_mock.get_requests()[0]
-    assert str(request.url) == TRANSCRIBE_URL
-    assert b"speaker_labels" not in request.read()
+    # Then the field is left out, as off is the server's default
+    assert b"speaker_labels" not in httpx_mock.get_requests()[0].read()
 
 
-def test_default_config_speaker_labels_route_transcribe_and_transcribe_async(
-    httpx_mock: HTTPXMock,
-):
+def test_default_config_speaker_labels_apply_to_every_call(httpx_mock: HTTPXMock):
     # Given a transcriber whose default config asks for speaker labels
     _mock_labelled(httpx_mock)
     _mock_labelled(httpx_mock)
@@ -374,9 +360,9 @@ def test_default_config_speaker_labels_route_transcribe_and_transcribe_async(
     transcriber.transcribe(b"RIFFfake-wav-bytes")
     transcriber.transcribe_async(b"RIFFfake-wav-bytes").result()
 
-    # Then both calls take the labelled endpoint
-    requested = [str(request.url) for request in httpx_mock.get_requests()]
-    assert requested == [LABELLED_URL, LABELLED_URL]
+    # Then both requests ask for them
+    for request in httpx_mock.get_requests():
+        assert b'"speaker_labels": true' in request.read()
 
 
 @pytest.mark.parametrize(
@@ -398,7 +384,7 @@ def test_speaker_label_errors_map_to_sync_transcript_error(
 ):
     # Given a speaker-label failure, with Retry-After when the server sets one
     httpx_mock.add_response(
-        url=LABELLED_URL,
+        url=TRANSCRIBE_URL,
         method="POST",
         status_code=status,
         json={"status": status, "title": title, "detail": "diarization"},

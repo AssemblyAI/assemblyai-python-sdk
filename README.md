@@ -445,8 +445,7 @@ Every entry point here opens the same connection: the audio is uploaded as a
 stream, and the service transcribes each speech segment as it lands. A clip
 you already have is simply a stream whose bytes are all ready at once, so
 `transcribe()` is the ergonomic shape rather than a different request. Audio
-must be WAV or raw PCM. The exception is `transcribe()` with `speaker_labels`,
-which sends the clip in one piece to `/v1/transcribe`.
+must be WAV or raw PCM.
 
 </details>
 
@@ -520,7 +519,7 @@ for word in result.words:
 <details>
   <summary>Label speakers</summary>
 
-Set `speaker_labels=True` to label each word with its speaker: `speaker` is a letter, `A` for the first speaker heard, then `B`, and so on, and `speaker_confidence` (0 to 1) is `None` when diarization has none for the word. It turns on `timestamps`, which the labels need. Diarization runs alongside transcription, so the request takes the longer of the two.
+Set `speaker_labels=True` to label each word with its speaker: `speaker` is a letter, `A` for the first speaker heard, then `B`, and so on, and `speaker_confidence` (0 to 1) is `None` when diarization has none for the word. It turns on `timestamps`, which the labels need.
 
 ```python
 import assemblyai as aai
@@ -533,6 +532,8 @@ result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
 for word in result.words:
     print(word.speaker, word.text, word.speaker_confidence)
 ```
+
+Live uploads (`open_live()`, `transcribe_live()`) take the same option. Diarization needs the whole clip, so it starts once the audio ends, and the wait after the last byte includes it.
 
 </details>
 

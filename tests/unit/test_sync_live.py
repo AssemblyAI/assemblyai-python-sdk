@@ -1014,9 +1014,9 @@ def test_async_open_live_needs_a_running_loop():
 def test_complete_audio_goes_over_the_live_connection(httpx_mock: HTTPXMock):
     """`transcribe()` opens the same connection `transcribe_live()` does.
 
-    Without speaker labels, a complete clip is a stream whose bytes happen to
-    all be ready, so it takes the streamed endpoint and the chunked framing
-    rather than a second, buffered path.
+    There is one request shape in this client: a complete clip is a stream
+    whose bytes happen to all be ready, so it takes the streamed endpoint and
+    the chunked framing rather than a second, buffered path.
     """
     httpx_mock.add_response(url=STREAM_URL, json=_OK_RESPONSE)
 
@@ -1046,11 +1046,11 @@ async def test_async_complete_audio_goes_over_the_live_connection(
 
 
 def test_the_buffered_endpoint_is_never_requested(httpx_mock: HTTPXMock):
-    """Without speaker labels, no entry point posts to `/v1/transcribe`.
+    """No entry point on this client posts to `/v1/transcribe`.
 
-    Only a `transcribe()` that asks for speaker labels sends there, so a
-    mocked buffered endpoint goes unused whichever way unlabelled audio is
-    submitted.
+    The path is still exported for the legacy `assemblyai.sync_api` surface,
+    and the service still serves it — but nothing here sends to it, so a
+    mocked buffered endpoint goes unused whichever way audio is submitted.
     """
     # One registration per call rather than a reusable one: the `is_reusable`
     # kwarg postdates the oldest pytest-httpx the matrix tests against.
@@ -1072,18 +1072,107 @@ def test_the_buffered_endpoint_is_never_requested(httpx_mock: HTTPXMock):
 # --- speaker labels ---------------------------------------------------------
 
 
-def test_open_live_leaves_out_speaker_labels_false(monkeypatch):
+_LABELLED_RESPONSE = {
+    **_OK_RESPONSE,
+    "words": [
+        {
+            "text": "hello",
+            "start": 0,
+            "end": 200,
+            "confidence": 0.9,
+            "speaker": "A",
+            "speaker_confidence": 0.82,
+        },
+        {"text": "world", "start": 220, "end": 400, "confidence": 0.95, "speaker": "B"},
+    ],
+    "post_speech_ms": 310.5,
+}
+
+
+def test_transcribe_live_labels_speakers(httpx_mock: HTTPXMock):
+    # Given a live endpoint that labels the words
+    httpx_mock.add_response(url=STREAM_URL, method="POST", json=_LABELLED_RESPONSE)
+
+    # When streaming audio with speaker labels
+    result = aai.SyncTranscriber().transcribe_live(
+        _chunks(b"RIFF", b"fake"),
+        config=aai.SyncTranscriptionConfig(speaker_labels=True),
+    )
+
+    # Then each word carries its speaker, and a missing confidence is None
+    assert [w.speaker for w in result.words] == ["A", "B"]
+    assert result.words[0].speaker_confidence == 0.82
+    assert result.words[1].speaker_confidence is None
+    assert result.post_speech_ms == 310.5
+
+
+@pytest.mark.parametrize(
+    "speaker_labels, sent", [(True, {"speaker_labels": True}), (False, {}), (None, {})]
+)
+def test_open_live_sends_speaker_labels_only_when_on(monkeypatch, speaker_labels, sent):
     # Given a fake transport that records the config part
     seen = _fake_live(monkeypatch, api, _drain)
 
-    # When a session is opened with speaker labels explicitly off
+    # When a session is opened with the option on, off or unset
     config = aai.SyncTranscriptionConfig(
-        sample_rate=16000, channels=1, speaker_labels=False
+        sample_rate=16000, channels=1, speaker_labels=speaker_labels
     )
     with aai.SyncTranscriber() as transcriber:
         with transcriber.open_live(config) as session:
             session.write(b"\x00\x01")
         session.result()
 
-    # Then the field is left out, as off is the server's default
-    assert seen["config"] == {"sample_rate": 16000, "channels": 1}
+    # Then only "on" is sent, as off is the server's default
+    assert seen["config"] == {"sample_rate": 16000, "channels": 1, **sent}
+
+
+@pytest.mark.asyncio
+async def test_async_open_live_sends_speaker_labels(monkeypatch):
+    # Given a fake transport that records the config part
+    seen = _fake_live(monkeypatch, async_api, _adrain)
+
+    # When a session is opened with speaker labels
+    config = aai.SyncTranscriptionConfig(
+        sample_rate=16000, channels=1, speaker_labels=True
+    )
+    async with aai.AsyncSyncTranscriber() as transcriber:
+        async with transcriber.open_live(config) as session:
+            session.write(b"\x00\x01")
+        await session.result()
+
+    # Then the config part carries the flag
+    assert seen["config"] == {
+        "sample_rate": 16000,
+        "channels": 1,
+        "speaker_labels": True,
+    }
+
+
+def test_live_session_surfaces_speaker_labels_unavailable(httpx_mock: HTTPXMock):
+    # Given diarization at capacity, which the server can report once the
+    # audio has ended
+    httpx_mock.add_response(
+        url=STREAM_URL,
+        method="POST",
+        status_code=httpx.codes.SERVICE_UNAVAILABLE,
+        json={
+            "status": 503,
+            "title": "Speaker Labels Unavailable",
+            "detail": "diarization is at capacity",
+        },
+        headers={"Retry-After": "1"},
+    )
+
+    with aai.SyncTranscriber() as transcriber:
+        config = aai.SyncTranscriptionConfig(speaker_labels=True)
+        with transcriber.open_live(config) as session:
+            session.write(b"RIFF")
+
+        # When the result is collected, then the error carries the code and the
+        # wait before a retry
+        with pytest.raises(aai.SyncTranscriptError) as exc:
+            session.result()
+
+    assert exc.value.status_code == 503
+    assert exc.value.error_code == "speaker_labels_unavailable"
+    assert exc.value.retry_after == 1

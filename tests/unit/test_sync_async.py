@@ -11,7 +11,6 @@ pytestmark = pytest.mark.asyncio
 aai.settings.api_key = "test"
 
 TRANSCRIBE_URL = f"{aai.settings.sync_base_url}/v1/transcribe/live"
-LABELLED_URL = f"{aai.settings.sync_base_url}/v1/transcribe"
 WARM_URL = f"{aai.settings.sync_base_url}/v1/warm"
 
 _OK_RESPONSE = {
@@ -252,28 +251,32 @@ async def test_rate_limit_surfaces_retry_after(httpx_mock: HTTPXMock):
     assert error.retry_after == 5
 
 
-async def test_speaker_labels_post_to_the_transcribe_endpoint(httpx_mock: HTTPXMock):
-    # Given a mocked /v1/transcribe endpoint returning labelled words
+async def test_speaker_labels_are_sent_in_the_config_part():
+    # When transcribing with speaker labels
+    config = aai.SyncTranscriptionConfig(speaker_labels=True)
+    async with aai.AsyncSyncTranscriber() as transcriber:
+        captured = _capture(transcriber)
+        await transcriber.transcribe(b"RIFFfake-wav-bytes", config=config)
+
+    # Then the config part carries the flag
+    assert b'"speaker_labels": true' in captured.first
+
+
+async def test_transcribe_parses_speaker_labels(httpx_mock: HTTPXMock):
+    # Given a labelled response, one word without a speaker confidence
     response = dict(_OK_RESPONSE)
     response["words"] = [
         {"text": "hello", "confidence": 0.9, "speaker": "A", "speaker_confidence": 0.8},
         {"text": "world", "confidence": 0.95, "speaker": "B"},
     ]
-    httpx_mock.add_response(url=LABELLED_URL, method="POST", json=response)
+    httpx_mock.add_response(url=TRANSCRIBE_URL, method="POST", json=response)
 
     # When transcribing with speaker labels
     config = aai.SyncTranscriptionConfig(speaker_labels=True)
     async with aai.AsyncSyncTranscriber() as transcriber:
         result = await transcriber.transcribe(b"RIFFfake-wav-bytes", config=config)
 
-    # Then the request goes to /v1/transcribe as one sized body with the flag
-    request = httpx_mock.get_requests()[0]
-    assert str(request.url) == LABELLED_URL
-    body = request.read()
-    assert request.headers["content-length"] == str(len(body))
-    assert b'"speaker_labels": true' in body
-    assert b"RIFFfake-wav-bytes" in body
-    # And the words carry their speakers
+    # Then each word carries its speaker, and a missing confidence is None
     assert [w.speaker for w in result.words] == ["A", "B"]
     assert result.words[0].speaker_confidence == 0.8
     assert result.words[1].speaker_confidence is None
@@ -282,7 +285,7 @@ async def test_speaker_labels_post_to_the_transcribe_endpoint(httpx_mock: HTTPXM
 async def test_speaker_labels_unavailable_surfaces_retry_after(httpx_mock: HTTPXMock):
     # Given diarization at capacity, with a Retry-After header
     httpx_mock.add_response(
-        url=LABELLED_URL,
+        url=TRANSCRIBE_URL,
         method="POST",
         status_code=503,
         json={

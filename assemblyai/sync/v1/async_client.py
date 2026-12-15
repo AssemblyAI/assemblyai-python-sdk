@@ -303,8 +303,7 @@ class AsyncSyncTranscriber:
             audio_content_type=content_type,
             model=config.model,
             config=_config_to_json(config),
-            # The live timeout bounds each socket write and read rather than
-            # the request end to end.
+            # The live timeout: this rides the same streamed connection.
             timeout=self._client.settings.sync_live_http_timeout,
         )
 
@@ -331,6 +330,10 @@ class AsyncSyncTranscriber:
         The caller must keep producing: an upload that goes silent for long
         enough is aborted server-side. Stop by ending the iterator, not by
         pausing it.
+
+        With `speaker_labels` set on the config, diarization needs the whole
+        clip, so it starts once the audio ends and the wait after the last
+        chunk includes it.
 
         Args:
             data: An async iterable of audio chunks, a file object, or a plain

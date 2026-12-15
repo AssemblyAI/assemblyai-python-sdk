@@ -344,6 +344,10 @@ class SyncTranscriber:
         enough is aborted server-side. Stop by ending the iterator, not by
         pausing it.
 
+        With `speaker_labels` set on the config, diarization needs the whole
+        clip, so it starts once the audio ends and the wait after the last
+        chunk includes it.
+
         Args:
             data: An iterable of audio chunks, or a binary file object read as
                 it fills. Raw PCM also requires `sample_rate` and `channels` on
