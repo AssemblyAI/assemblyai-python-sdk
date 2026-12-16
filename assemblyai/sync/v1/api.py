@@ -1,3 +1,4 @@
+import re
 from typing import Callable, Iterator, Optional
 
 import httpx
@@ -51,7 +52,7 @@ def _error_from_response(
             error_code = body.get("error_code")
             title = body.get("title")
             if error_code is None and isinstance(title, str) and title:
-                error_code = title.lower().replace(" ", "_")
+                error_code = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")
             message = body.get("detail") or body.get("message")
             if not message:
                 error = body.get("error")
