@@ -33,6 +33,7 @@ from typing import (
     Optional,
     Sequence,
     Set,
+    Tuple,
     Union,
 )
 
@@ -342,17 +343,26 @@ def resolve_unknown_channels_by_speaker_history(
     speaker_history: Dict[str, Dict[str, float]],
     min_rms_evidence: float,
     dominance_ratio: float,
+    counted_words: Optional[Set[Tuple[str, int, int]]] = None,
 ) -> None:
     """Back-fill "unknown" words using each speaker's session-wide channel
     evidence: per speaker, sum active VAD-frame RMS per channel across all their
-    words so far (accumulated into ``speaker_history``). A speaker is resolvable
+    words so far (accumulated into ``speaker_history``). Partial and formatted
+    turns repeat the same words, so each final word is counted once, keyed by
+    speaker and timing in ``counted_words``. A speaker is resolvable
     once their total evidence clears ``min_rms_evidence`` and their top channel
     beats the runner-up by ``dominance_ratio``. Only touches "unknown" words;
     ``speaker`` is never modified."""
     # 1. Accumulate evidence from this turn's words.
+    if counted_words is None:
+        counted_words = set()
     for w in turn.words:
-        if not w.speaker:
+        if not w.speaker or not w.word_is_final:
             continue
+        key = (w.speaker, w.start, w.end)
+        if key in counted_words:
+            continue
+        counted_words.add(key)
         entry = speaker_history.setdefault(w.speaker, {})
         for f in timeline.frames_in_window(w.start, w.end):
             if not f.active:
@@ -578,6 +588,7 @@ class _BaseChannelStreamer:
         self._on_vad = on_vad
         self._mixer = _ChannelMixer(self.channels, sample_rate, self._options)
         self._speaker_history: Dict[str, Dict[str, float]] = {}
+        self._counted_words: Set[Tuple[str, int, int]] = set()
         self._turn_handlers: List[Callable] = []
         # Set by each subclass in __init__ (the concrete sync/async client).
         self._client: Union["RealTimeTranscriber", "AsyncRealTimeTranscriber"]
@@ -621,6 +632,7 @@ class _BaseChannelStreamer:
                 self._speaker_history,
                 self._options.speaker_history_min_rms_evidence,
                 self._options.speaker_history_dominance_ratio,
+                self._counted_words,
             )
         # method == "none": leave "unknown" words as-is (validated at construction).
         return enriched
