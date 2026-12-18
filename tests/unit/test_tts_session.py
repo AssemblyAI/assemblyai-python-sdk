@@ -218,7 +218,7 @@ def test_with_connects_waits_for_begin_and_terminates_on_exit(server):
     assert parse_qs(parts.query) == {
         "voice_id": ["aai-alba"],
         "sample_rate": ["8000"],
-        "word_boundaries": ["false"],
+        "word_timestamps": ["false"],
     }
     assert headers["Authorization"] == "test"
     assert "AssemblyAI" in headers["User-Agent"]
@@ -742,33 +742,154 @@ def test_waiting_from_a_handler_raises_instead_of_deadlocking(server):
     assert _frames(server, "Flush") == [{"type": "Flush"}]  # nothing more was sent
 
 
-def test_word_boundaries_and_cancelled_reach_their_handlers(server):
+def _word_timings_frame(kind: str, flush_id: int = 0) -> dict:
+    return {
+        "type": kind,
+        "flush_id": flush_id,
+        "audio_start_ms": 0,
+        "words": [{"word": "Hello", "start": 265, "end": 530, "confidence": 0.9}],
+    }
+
+
+def _query(server: _FakeServer) -> dict:
+    return parse_qs(urlsplit(server.connect.call_args.args[0]).query)
+
+
+def test_word_timestamps_and_cancelled_reach_their_handlers(server):
     words = []
     cancelled = []
-    with aai.TTSSession(word_boundaries=True) as session:
-        session.on(aai.TTSEvents.WordBoundaries, words.append)
+    with aai.TTSSession(word_timestamps=True) as session:
+        session.on(aai.TTSEvents.WordTimestamps, words.append)
         session.on(aai.TTSEvents.Cancelled, cancelled.append)
         _drain(session.speak("Hello there."))
-        server.push(
-            {
-                "type": "WordBoundaries",
-                "flush_id": 0,
-                "audio_start_ms": 0,
-                "words": [
-                    {"word": "Hello", "start": 265, "end": 530, "confidence": 0.9}
-                ],
-            }
-        )
+        server.push(_word_timings_frame("WordTimestamps"))
         session.cancel()
         session.keep_alive()
         _drain(session.speak("Again."))
 
-    assert parse_qs(urlsplit(server.connect.call_args.args[0]).query)[
-        "word_boundaries"
-    ] == ["true"]
+    query = _query(server)
+    assert query["word_timestamps"] == ["true"]
+    assert "word_boundaries" not in query
+    assert isinstance(words[0], aai.TTSWordTimestampsEvent)
     assert words[0].words[0].word == "Hello"
     assert cancelled[0].audio_duration_seconds == 0.1
     assert [f["type"] for f in server.sent].count("KeepAlive") == 1
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_word_timestamps_is_sent_under_its_own_name(server, recwarn, value):
+    with aai.TTSSession(word_timestamps=value):
+        pass
+
+    query = _query(server)
+    assert query["word_timestamps"] == [str(value).lower()]
+    assert "word_boundaries" not in query
+    assert not [w for w in recwarn if issubclass(w.category, DeprecationWarning)]
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_word_boundaries_maps_to_word_timestamps_with_a_warning(server, value):
+    with pytest.warns(DeprecationWarning, match="use word_timestamps") as record:
+        session = aai.TTSSession(word_boundaries=value)
+    # The warning points at the caller, not at the SDK.
+    assert record[0].filename == __file__
+
+    with session:
+        pass
+
+    query = _query(server)
+    assert query["word_timestamps"] == [str(value).lower()]
+    assert "word_boundaries" not in query
+
+
+def test_word_timestamps_and_word_boundaries_with_the_same_value_are_accepted(server):
+    with pytest.warns(DeprecationWarning):
+        session = aai.TTSSession(word_timestamps=True, word_boundaries=True)
+    with session:
+        pass
+
+    assert _query(server)["word_timestamps"] == ["true"]
+
+
+@pytest.mark.parametrize(
+    ("word_timestamps", "word_boundaries"), [(True, False), (False, True)]
+)
+def test_word_timestamps_and_word_boundaries_that_disagree_are_refused(
+    server, word_timestamps, word_boundaries
+):
+    with pytest.raises(ValueError, match="word_timestamps.*word_boundaries"):
+        aai.TTSSession(word_timestamps=word_timestamps, word_boundaries=word_boundaries)
+
+    server.connect.assert_not_called()
+
+
+@pytest.mark.parametrize("frame", ["WordTimestamps", "WordBoundaries"])
+def test_both_word_timings_frames_reach_word_timestamps_handlers(server, frame):
+    # An older server answers with WordBoundaries frames whatever the
+    # session sent; their handlers are the same.
+    words = []
+    with aai.TTSSession(word_timestamps=True) as session:
+        session.on(aai.TTSEvents.WordTimestamps, words.append)
+        _drain(session.speak("Hello there."))
+        server.push(_word_timings_frame(frame))
+
+    assert len(words) == 1
+    assert isinstance(words[0], aai.TTSWordTimestampsEvent)
+    assert (words[0].flush_id, words[0].audio_start_ms) == (0, 0)
+    assert words[0].words[0].end == 530
+
+
+@pytest.mark.parametrize("event", [aai.TTSEvents.WordBoundaries, "WordBoundaries"])
+def test_a_word_boundaries_handler_gets_the_same_events_with_a_warning(server, event):
+    old = []
+    new = []
+    with aai.TTSSession(word_timestamps=True) as session:
+        with pytest.warns(
+            DeprecationWarning, match="TTSEvents.WordTimestamps"
+        ) as record:
+            session.on(event, old.append)
+        assert record[0].filename == __file__
+        session.on(aai.TTSEvents.WordTimestamps, new.append)
+        _drain(session.speak("Hello there."))
+        server.push(_word_timings_frame("WordTimestamps", flush_id=0))
+        _drain(session.speak("Again."))
+        server.push(_word_timings_frame("WordBoundaries", flush_id=1))
+
+    assert [e.flush_id for e in old] == [0, 1]
+    assert [e is n for e, n in zip(old, new)] == [True, True]
+
+
+def test_the_word_boundaries_event_model_is_the_word_timestamps_one():
+    assert aai.TTSWordBoundariesEvent is aai.TTSWordTimestampsEvent
+    assert aai.tts.TTSWordBoundariesEvent is aai.tts.TTSWordTimestampsEvent
+    assert "TTSWordTimestampsEvent" in aai.__all__
+    assert "TTSWordBoundariesEvent" in aai.__all__
+
+
+@pytest.mark.parametrize(
+    ("configuration", "expected"),
+    [
+        ({"word_timestamps": True, "word_timestamps_requested": True}, (True, True)),
+        ({"word_timestamps": False, "word_timestamps_requested": True}, (False, True)),
+        ({"word_boundaries": True, "word_boundaries_requested": True}, (True, True)),
+        (
+            {"word_boundaries": False, "word_boundaries_requested": False},
+            (False, False),
+        ),
+        ({}, (None, None)),
+    ],
+    ids=["current", "unavailable", "earlier-names", "earlier-off", "neither"],
+)
+def test_begin_reports_word_timestamps_under_either_key_set(
+    mocker, configuration, expected
+):
+    fake = _FakeServer(begin={**_BEGIN, "configuration": configuration})
+    mocker.patch("assemblyai.tts.v1.session.websocket_connect", return_value=fake)
+
+    with aai.TTSSession() as session:
+        begin = session.begin
+        assert begin is not None
+        assert (begin.word_timestamps, begin.word_timestamps_requested) == expected
 
 
 def test_a_temporary_token_goes_in_the_query_and_not_the_header(server, monkeypatch):
