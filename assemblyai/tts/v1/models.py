@@ -141,8 +141,9 @@ class TTSConfig(BaseModel):
     English at 24 kHz as raw 16-bit PCM when nothing is set.
     Every voice is named by `voice_id`. Unknown fields are rejected rather
     than silently dropped, so a typo surfaces as a validation error. `speed`
-    (only 1 is supported) and `word_boundaries` (served by
-    `/v1/speech/events`) are left out on purpose.
+    (only 1 is supported) and `word_timestamps` (served by
+    `/v1/speech/events`; on a WebSocket session it is an argument of
+    `TTSSession`) are left out on purpose.
     """
 
     voice_id: Optional[str] = None

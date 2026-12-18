@@ -26,6 +26,7 @@ from .v1 import (
     TTSTerminationEvent,
     TTSWord,
     TTSWordBoundariesEvent,
+    TTSWordTimestampsEvent,
 )
 
 __all__ = [
@@ -42,6 +43,7 @@ __all__ = [
     "TTSTerminationEvent",
     "TTSWord",
     "TTSWordBoundariesEvent",
+    "TTSWordTimestampsEvent",
     "TTSContainer",
     "TTSEncoding",
     "TTSError",

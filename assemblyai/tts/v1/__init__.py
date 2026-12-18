@@ -21,6 +21,7 @@ from .ws_models import (
     TTSTerminationEvent,
     TTSWord,
     TTSWordBoundariesEvent,
+    TTSWordTimestampsEvent,
 )
 
 __all__ = [
@@ -37,6 +38,7 @@ __all__ = [
     "TTSTerminationEvent",
     "TTSWord",
     "TTSWordBoundariesEvent",
+    "TTSWordTimestampsEvent",
     "TTSContainer",
     "TTSEncoding",
     "TTSError",
