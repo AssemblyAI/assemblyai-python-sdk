@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
-from typing import BinaryIO, List, Optional, Set, Tuple, Union
+from typing import BinaryIO, List, Optional, Tuple, Union
+
+import httpx
 
 from ... import api as _root_api
 from ... import client as _client
 from ... import types
 from . import api
-from ._base import _BaseTranscriber, check_config, is_url
+from ._base import _BaseTranscriber, _wrap_transport_error, check_config, is_url
 from .transcript import Transcript
 from .transcript_group import TranscriptGroup
 
@@ -132,7 +134,10 @@ class _TranscriberImpl(_BaseTranscriber):
     ) -> Union[TranscriptGroup, Tuple[TranscriptGroup, List[types.AssemblyAIError]]]:
         config = self._resolve_config(config)
 
-        future_transcripts: Set[concurrent.futures.Future[Transcript]] = set()
+        # A list, not a set: the futures are read back in submission order so
+        # the group keeps the order of `data`, whatever order the workers
+        # happen to finish in.
+        future_transcripts: List[concurrent.futures.Future[Transcript]] = []
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
             for d in data:
@@ -143,20 +148,28 @@ class _TranscriberImpl(_BaseTranscriber):
                     poll=False,
                 )
 
-                future_transcripts.add(transcript_future)
+                future_transcripts.append(transcript_future)
 
-        finished_futures, _ = concurrent.futures.wait(future_transcripts)
+        concurrent.futures.wait(future_transcripts)
 
         transcript_group = TranscriptGroup(
             client=self._client,
         )
         failures: List[types.AssemblyAIError] = []
 
-        for future in finished_futures:
+        for index, future in enumerate(future_transcripts):
             try:
                 transcript_group.add_transcript(future.result())
             except types.TranscriptError as e:
                 failures.append(e)
+            except httpx.HTTPError as e:
+                if not return_failures:
+                    raise
+                failures.append(
+                    _wrap_transport_error(
+                        f"failed to submit transcription for item {index}", e
+                    )
+                )
 
         if poll is True and return_failures is True:
             res = transcript_group.wait_for_completion(return_failures=return_failures)
@@ -423,11 +436,27 @@ class Transcriber(_BaseTranscriber):
         """
         Transcribes a list of files (as local paths, URLs, or binary objects).
 
+        Results come back in the order of `data`; items that fail are omitted
+        from the returned group.
+
+        With `return_failures=True`, failed transcriptions (HTTP errors and
+        `httpx.HTTPError` transport errors, whether during submission or
+        polling) are returned in the failures list. A transport error is
+        wrapped in a `TranscriptError` with the original `httpx.HTTPError`
+        chained as `__cause__`.
+
+        With `return_failures` falsy (the default), a `TranscriptError` for a
+        failed transcription is dropped and the rest of the group is returned,
+        but an `httpx.HTTPError` transport error is re-raised instead of being
+        silently dropped, so a network outage fails loudly.
+
         Args:
             data: A list of local paths, URLs, raw `bytes`, or binary objects (can be mixed).
             config: Transcription options and features. If `None` is given, the Transcriber's
                 default configuration will be used.
-            return_failures: Whether to include a list of errors for transcriptions that failed due to HTTP errors
+            return_failures: Whether to return a list of errors for transcriptions
+                that failed due to HTTP or transport errors, instead of raising
+                transport errors.
         """
 
         return self._impl.transcribe_group(

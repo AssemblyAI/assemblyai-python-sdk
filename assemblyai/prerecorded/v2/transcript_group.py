@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import concurrent.futures
-from typing import Iterator, List, Optional, Set, Tuple, Union
+from typing import Iterator, List, Optional, Tuple, Union
 
+import httpx
 from typing_extensions import Self
 
 from ... import client as _client
 from ... import types
+from ._base import _wrap_transport_error
 from .transcript import Transcript
 
 # How many transcripts of a group are polled at once. Matches the cap the
@@ -56,22 +58,33 @@ class _TranscriptGroupImpl:
         transcripts: List[Transcript] = []
         failures: List[types.AssemblyAIError] = []
 
-        future_transcripts: Set[concurrent.futures.Future[Transcript]] = set()
+        # A list, not a set: reading the futures back in submission order is
+        # what keeps the group in the order the transcripts were added, rather
+        # than the order they happened to finish in.
+        future_transcripts: List[concurrent.futures.Future[Transcript]] = []
 
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=_MAX_POLLING_WORKERS
         ) as executor:
             for transcript in self.transcripts:
                 future = executor.submit(transcript.wait_for_completion)
-                future_transcripts.add(future)
+                future_transcripts.append(future)
 
-        finished_futures, _ = concurrent.futures.wait(future_transcripts)
+        concurrent.futures.wait(future_transcripts)
 
-        for future in finished_futures:
+        for transcript, future in zip(self.transcripts, future_transcripts):
             try:
                 transcripts.append(future.result())
             except types.TranscriptError as e:
                 failures.append(e)
+            except httpx.HTTPError as e:
+                if not return_failures:
+                    raise
+                failures.append(
+                    _wrap_transport_error(
+                        f"failed to retrieve transcript {transcript.id}", e
+                    )
+                )
 
         self.transcripts = transcripts
 
@@ -171,11 +184,25 @@ class TranscriptGroup:
         """
         Polls each transcript within the `TranscriptGroup`.
 
-        Note - if an HTTP error is encountered when waiting for a Transcript in the TranscriptGroup, it will be popped from the group and added to the list of failures.
-        You can return this list of failures with `return_failures=True`.
+        Transcripts keep the order they were added in; a transcript that fails
+        is popped from the group.
+
+        A transcript that fails with a `TranscriptError` (for example, a
+        non-200 response while polling) is dropped from the group and, with
+        `return_failures=True`, added to the returned list of failures.
+
+        A transport error (`httpx.HTTPError`, such as a timeout or connection
+        failure) follows `return_failures`: with `return_failures=True` it is
+        wrapped in a `TranscriptError` (with the original `httpx.HTTPError`
+        chained as `__cause__`), the transcript is dropped, and the wrapper is
+        added to the returned list of failures. When `return_failures` is
+        falsy, the `httpx.HTTPError` is re-raised instead, so a network outage
+        fails loudly rather than returning a partial group with no error.
 
         Args:
-            return_failures: Whether to return a list of errors for transcripts that failed due to HTTP errors.
+            return_failures: Whether to return a list of errors for transcripts
+                that failed due to HTTP or transport errors, instead of raising
+                transport errors.
         """
         if return_failures is True:
             failures = self._impl.wait_for_completion(return_failures=return_failures)
