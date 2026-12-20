@@ -65,6 +65,8 @@ class BeginEvent(BaseModel):
     id: str
     expires_at: datetime
     configuration: Optional[SessionConfiguration] = None
+    # Whether speaker state was restored; present only when resume_id was sent.
+    resumed: Optional[bool] = None
 
 
 class TerminationEvent(BaseModel):
@@ -413,6 +415,12 @@ class RealTimeParameters(RealTimeSessionParameters):
     llm_gateway: Optional[LLMGatewayConfig] = None
     speaker_labels: Optional[bool] = None
     speaker_labels_revision_interval_ms: Optional[int] = Field(None, ge=0)
+    # Keep speaker state for 3 minutes after the session ends so a later
+    # session can resume it with resume_id. Requires speaker_labels.
+    resumable: Optional[bool] = None
+    # Begin id of an earlier resumable session to resume: same API key and
+    # diarization settings. Requires speaker_labels.
+    resume_id: Optional[str] = None
     max_speakers: Optional[int] = None
     voice_focus: Optional[NoiseSuppressionModel] = None
     voice_focus_threshold: Optional[float] = None

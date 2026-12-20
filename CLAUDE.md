@@ -56,9 +56,14 @@ aai.settings.api_key = "your-key"
 - `aai.AsyncTextToSpeech` — Asyncio counterpart of `TextToSpeech`; `synthesize()` is a coroutine and `stream()` returns an `AsyncTTSStream`. Owns an HTTP pool: use `async with` or `await aclose()`
 - `aai.TTSSession` — Text-to-Speech WebSocket session: one connection, text in as it is written, audio out. `with` connects and waits for `Begin` (`session.begin`); `speak(text)` yields one request's audio; `generate(text)` / `flush()` -> flush_id / `audio(flush_id)` for streamed-in text and pipelining (`audio()` with no id follows the request being written, from another thread); `cancel()` for barge-in (ends the iteration at once); `keep_alive()`; `on(TTSEvents.X, handler(event))` for `Begin`, `Audio` (switches audio from pull to push), `FlushDone`, `WordBoundaries`, `Cancelled`, `Termination`, `Error`. Exit sends `Terminate` and sets `session.termination` (`None` after a failure). Refusals and failures raise `TTSError` (`status_code` None, `request_id` = session id). Raw PCM/G.711 only; 2,000 chars per generate unless `Begin` reports another `limits.max_generate_text_length`; ~100 chars/s sustained. `token=` for temporary tokens
 - `aai.AsyncTTSSession` — Asyncio counterpart: `async with`, coroutine sends, `async for chunk in session.speak(text)`
-- `aai.TTSConfig` — Text-to-Speech options: `voice_id` (a library voice such as `aai-jane`, or a cloned voice by UUID or slug; unset, the language's default voice, `aai-kyla` in English), `model_id` (`assemblyai-tts-1-1`, 25 languages, the default in all of them; `assemblyai-tts-1`, 6 languages; leave it out unless a model must be pinned), `language` (English name: `english`, `japanese`, ...; a plain string the API checks), `sample_rate`, `encoding` (`aai.TTSEncoding`: `pcm_s16le` default | `pcm_mulaw` | `pcm_alaw` | `mp3`), `container` (`aai.TTSContainer`: `raw` default | `wav`), `bit_rate`, `extend_biometric_consent` (owner-only consent renewal of a cloned voice). Rejects unknown fields
+- `aai.TTSConfig` — Text-to-Speech options: `voice_id` (a library voice such as `aai-montgomery`, or a cloned voice by UUID or slug; unset, the language's default voice), `model_id` (`assemblyai-tts-1-1`, 25 languages, the default in all of them; `assemblyai-tts-1`, 6 languages; leave it out unless a model must be pinned), `language` (English name: `english`, `japanese`, ...; a plain string the API checks), `sample_rate`, `encoding` (`aai.TTSEncoding`: `pcm_s16le` default | `pcm_mulaw` | `pcm_alaw` | `mp3`), `container` (`aai.TTSContainer`: `raw` default | `wav`), `bit_rate`, `extend_biometric_consent` (owner-only consent renewal of a cloned voice). Rejects unknown fields
 - `aai.TTSResponse` — Text-to-Speech result: `.audio` (bytes) plus the response headers: `.request_id`, `.region`, `.model`, `.voice_id`, `.language`, `.encoding`, `.sample_rate`, `.container`, `.bit_rate`, `.content_type`, `.voice_expires_at`, `.billed_characters`, `.audio_duration_ms`. `TTSStream.info` carries the same fields without `audio`; `audio_duration_ms` is `None` on a stream with audio (`0` when the text had nothing to speak)
 - `aai.TTSError` — Raised on any Text-to-Speech refusal: `.status_code`, `.error_code` (stable API code; `biometric_terms_not_accepted` 403 until the account accepts the biometric data terms in the dashboard, `auth_unavailable` 503 retryable; on a session these arrive as close 3006 and 1011, with `status_code` None, the close code in `.body["close_code"]` and `.retryable` from the API's Error frame), `.param`, `.request_id`, `.retryable`, `.retry_after`, `.errors`, `.body` (the whole envelope)
+- `aai.Diarizer` — Diarization API: speaker labels for one audio file per request. `diarize(audio, transcript=None, config=None, *, content_type=None)`: `audio` is a path, bytes or binary file object; `transcript` is a `SyncTranscriptResponse` (request it with `timestamps=True`), a dict with `words`, or a list of words (`text`, `start`/`end` ms, optional `confidence`). Omit `transcript` for segments-only mode (`words`/`utterances` empty). Content-Type from the extension (`audio/wav` default, `audio/pcm` when `sample_rate`/`channels` set, `audio/mpeg`, `audio/aac`, `audio/mp4`, `audio/x-m4a`, `audio/ogg`, `audio/opus`, `audio/flac`, `audio/webm`) unless `content_type=` is given. Host from `aai.settings.diarization_base_url` (`https://diarization.assemblyai.com`; `https://diarization.us.assemblyai.com` / `https://diarization.eu.assemblyai.com` for data residency)
+- `aai.AsyncDiarizer` — Asyncio counterpart of `Diarizer`; `diarize()` is a coroutine. Owns an HTTP pool: use `async with` or `await aclose()`
+- `aai.DiarizationConfig` — Diarization options: `sample_rate`, `channels` (raw PCM only). Rejects unknown fields
+- `aai.DiarizationResponse` — Diarization result: `.words` (`DiarizedWord`: `text`, `start`, `end`, `confidence`, `speaker`, `speaker_confidence`), `.utterances` (`DiarizationUtterance`: `speaker`, `text`, `start`, `end`, `confidence`, `speaker_confidence`, `words`), `.segments` (`DiarizationSegment`: `start`, `end`, `speaker`, `speaker_confidence`), `.speakers`, `.audio_duration_ms`, `.session_id` (32 hex characters), `.request_time_ms`
+- `aai.DiarizationError` — Raised on any Diarization API refusal: `.status_code` (401 bad key, 400 validation, 408 slow upload, 411/413/415, 429 rate limit, 5xx), `.error_code` (snake_cased problem title, e.g. `unauthorized`, `bad_request`), `.retry_after`
 - `assemblyai.streaming.v3.RealTimeTranscriber` — Real-time streaming with event-based API (threaded)
 - `assemblyai.streaming.v3.AsyncRealTimeTranscriber` — Asyncio-native counterpart; same options/events
 - `aai.LLMGateway` — LLM Gateway client. Resources: `models.list()`, `chat.completions.create()` (incl. `stream=True`), `understanding.create()`/`.validate()`, `decisions.create()`
@@ -341,7 +346,7 @@ The former `Streaming*` names (`StreamingClient`, `AsyncStreamingClient`, `Strea
 **Handler contract — important**: every handler is called as `handler(client, event)`. Two positional args. Plain functions and `async def` functions both work for the async client; async handlers are awaited inline on the read task, so don't block — use `asyncio.create_task(...)` if you need to fan out work. Exceptions inside handlers are logged and swallowed.
 
 **Event payloads** (what the second arg to each handler is):
-- `Begin` → `BeginEvent(id: str, expires_at: datetime)`
+- `Begin` → `BeginEvent(id: str, expires_at: datetime, resumed: bool | None)` — `resumed` is present only when the session was opened with `resume_id`. To keep speaker labels across reconnects, connect with `speaker_labels=True, resumable=True`, keep `Begin.id`, and reconnect with `speaker_labels=True, resume_id=<id>`; when `resumed` is false a `Warning` (code 4002) says why and labels start fresh.
 - `Turn` → `TurnEvent(transcript: str, end_of_turn: bool, turn_is_formatted: bool, end_of_turn_confidence: float, words: list[Word], language_code: str | None, language_confidence: float | None, turn_order: int)`
 - `Termination` → `TerminationEvent(audio_duration_seconds: int | None, session_duration_seconds: int | None)`
 - `SpeechStarted` → `SpeechStartedEvent(timestamp: int)` (ms)
@@ -474,17 +479,17 @@ async with AsyncRealTimeTranscriber(RealTimeTranscriberOptions(token=token_from_
 One text per HTTP request. `synthesize()` returns the whole audio; `stream()` yields it as it is generated. An API refusal is always `aai.TTSError`, and so is a stream body cut after the first audio (`retryable=True`, from the loop: retry the request). Connect and first-byte failures are httpx exceptions, as in the rest of the SDK. Settings are copied when a client is built: set `tts_base_url` before creating `TextToSpeech`. `synthesize()` waits for the whole clip under `settings.tts_synthesize_http_timeout` (610 s, over the API's 600 s request cap); `stream()` uses `settings.tts_http_timeout` (30 s) per socket operation.
 
 ```python
-tts = aai.TextToSpeech(config=aai.TTSConfig(voice_id="aai-jane"))
+tts = aai.TextToSpeech(config=aai.TTSConfig(voice_id="aai-montgomery"))
 
 # A per-call config replaces the default whole: repeat the voice_id in it
-wav = tts.synthesize("Hello.", aai.TTSConfig(voice_id="aai-jane", container=aai.TTSContainer.wav)).audio
+wav = tts.synthesize("Hello.", aai.TTSConfig(voice_id="aai-montgomery", container=aai.TTSContainer.wav)).audio
 
 with tts.stream("Hello.") as speech:
     for chunk in speech:  # raw 24 kHz s16le mono by default
         play(chunk)
 
 # Telephony: 8 kHz mu-law (chunk sizes vary; re-frame to 160 bytes for 20 ms frames)
-telephony = aai.TTSConfig(voice_id="aai-jane", encoding=aai.TTSEncoding.pcm_mulaw, sample_rate=8000)
+telephony = aai.TTSConfig(voice_id="aai-montgomery", encoding=aai.TTSEncoding.pcm_mulaw, sample_rate=8000)
 with tts.stream("Hello.", telephony) as speech:
     for chunk in speech:
         send_to_call(chunk)
@@ -493,7 +498,7 @@ with tts.stream("Hello.", telephony) as speech:
 tts.synthesize("Hello.", aai.TTSConfig(voice_id="aai-alba"))
 
 # A WebSocket session for a voice agent: no handshake per sentence, barge-in with cancel()
-with aai.TTSSession(config=aai.TTSConfig(voice_id="aai-jane")) as session:
+with aai.TTSSession(config=aai.TTSConfig(voice_id="aai-montgomery")) as session:
     for sentence in llm_reply_sentences():
         for chunk in session.speak(sentence):
             play(chunk)
