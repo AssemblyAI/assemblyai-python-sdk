@@ -1151,3 +1151,20 @@ def test_a_refused_flush_or_cancel_leaves_the_flush_ids_alone(server):
     assert session._next_flush_id == 1
     assert session._cancelled_before == 0
     assert 1 not in session._cancel_ids
+
+
+def test_a_refused_send_after_a_reconnect_keeps_the_new_ids(server, mocker):
+    session = aai.TTSSession()
+
+    def reconnect_then_refuse(frame):
+        session._reset()  # connect() from another thread during the send
+        raise RuntimeError("refused")
+
+    mocker.patch.object(session, "_send", reconnect_then_refuse)
+
+    for send in (session.flush, session.cancel):
+        with pytest.raises(RuntimeError, match="refused"):
+            send()
+
+        assert session._next_flush_id == 0
+        assert session._cancelled_before == -1
