@@ -797,3 +797,16 @@ async def test_a_connect_timeout_above_the_websockets_default_reaches_websockets
     # Then: websockets bounds the handshake by connect_timeout, not its default
     [(_, kwargs)] = calls
     assert kwargs["open_timeout"] == 20.0
+
+
+async def test_a_refused_flush_or_cancel_leaves_the_flush_ids_alone(server):
+    async with aai.AsyncTTSSession() as session:
+        await session.cancel()
+
+    for send in (session.flush, session.cancel):
+        with pytest.raises(RuntimeError, match="not open"):
+            await send()
+
+    assert session._next_flush_id == 1
+    assert session._cancelled_before == 0
+    assert 1 not in session._cancel_ids

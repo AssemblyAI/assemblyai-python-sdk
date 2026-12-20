@@ -330,7 +330,11 @@ class TTSSession:
         with self._send_lock:
             flush_id = self._next_flush_id
             self._next_flush_id += 1
-            self._send({"type": "Flush"})
+            try:
+                self._send({"type": "Flush"})
+            except Exception:  # a refused send takes no id
+                self._next_flush_id -= 1
+                raise
         return flush_id
 
     def cancel(self) -> None:
@@ -345,9 +349,16 @@ class TTSSession:
         with self._send_lock:
             cancel_id = self._next_flush_id
             self._next_flush_id += 1
+            previous = self._cancelled_before
             self._cancel_ids.append(cancel_id)
-            self._cancelled_before = max(self._cancelled_before, cancel_id)
-            self._send({"type": "Cancel"})
+            self._cancelled_before = max(previous, cancel_id)
+            try:
+                self._send({"type": "Cancel"})
+            except Exception:  # a refused send changes nothing
+                self._next_flush_id -= 1
+                self._cancel_ids.remove(cancel_id)
+                self._cancelled_before = previous
+                raise
 
     def keep_alive(self) -> None:
         """

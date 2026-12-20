@@ -1138,3 +1138,16 @@ def test_a_session_over_ws_passes_no_tls_context(mocker, monkeypatch):
     [(uri, kwargs)] = calls
     assert uri.startswith("ws://localhost:8080/v1/ws?")
     assert not {"ssl", "ssl_context"} & kwargs.keys()
+
+
+def test_a_refused_flush_or_cancel_leaves_the_flush_ids_alone(server):
+    with aai.TTSSession() as session:
+        session.cancel()
+
+    for send in (session.flush, session.cancel):
+        with pytest.raises(RuntimeError, match="not open"):
+            send()
+
+    assert session._next_flush_id == 1
+    assert session._cancelled_before == 0
+    assert 1 not in session._cancel_ids
