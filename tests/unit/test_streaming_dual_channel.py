@@ -261,6 +261,28 @@ def test_resolve_unknown_by_speaker_history():
     assert turn2.words[0].channel_resolved is True
 
 
+def test_speaker_history_counts_repeated_words_once():
+    tl = VadTimeline(30_000)
+    for ts in (10, 30, 50, 70):
+        tl.push_frame(_active_frame("mic", ts, rms=0.1))
+    history = {}
+    counted = set()
+    # The same words arrive in a partial, the end-of-turn and the formatted turn.
+    for _ in range(3):
+        turn = _turn([_word(0, 100, speaker="A"), _word(5000, 5100, speaker="A")])
+        attribute_turn(turn, tl, dominance_ratio=4.0)
+        resolve_unknown_channels_by_speaker_history(
+            turn,
+            tl,
+            history,
+            min_rms_evidence=0.5,
+            dominance_ratio=3.0,
+            counted_words=counted,
+        )
+    assert history["A"]["mic"] == pytest.approx(0.4)
+    assert turn.words[1].channel == UNKNOWN_CHANNEL
+
+
 # --------------------------------------------------------------------------- #
 # mixer
 # --------------------------------------------------------------------------- #
