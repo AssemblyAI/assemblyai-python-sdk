@@ -162,8 +162,8 @@ class Settings(BaseSettings):
     diarization_http_timeout: float = 330.0
     "The HTTP timeout for Diarization API requests. Above the API's own 300-second inference limit plus its queue wait, so a request that reaches it gets the API's `504` as a `DiarizationError`, not a client timeout."
 
-    llm_gateway_base_url: str = "https://llm-gateway.assemblyai.com"
-    "The base URL for the LLM Gateway API (used by `LLMGateway`/`AsyncLLMGateway`)"
+    llm_gateway_base_url: str = "https://llmgw.us.assemblyai.com"
+    "The base URL for the LLM Gateway API (used by `LLMGateway`/`AsyncLLMGateway`). Set `https://llmgw.eu.assemblyai.com` to keep requests in the EU data zone."
 
     llm_gateway_http_timeout: float = 30.0
     "The HTTP timeout for LLM Gateway requests"
