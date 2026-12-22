@@ -1939,8 +1939,9 @@ A stream sends its request when iteration starts, so for a stream the iteration 
 ```python
 import assemblyai as aai
 
-# default: https://llm-gateway.assemblyai.com
-aai.settings.llm_gateway_base_url = "https://llm-gateway.assemblyai.com"
+# default: https://llmgw.us.assemblyai.com (US)
+# for the EU data zone: https://llmgw.eu.assemblyai.com
+aai.settings.llm_gateway_base_url = "https://llmgw.us.assemblyai.com"
 
 # The HTTP timeout in seconds for LLM Gateway requests, default is 30.0
 aai.settings.llm_gateway_http_timeout = 60.0
