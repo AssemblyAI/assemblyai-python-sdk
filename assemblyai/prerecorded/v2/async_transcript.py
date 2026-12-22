@@ -112,6 +112,18 @@ class AsyncTranscript(_BaseTranscript):
                 transcript_id,
             )
 
+            remaining = None
+            if poll_timeout is not None:
+                remaining = poll_timeout - (time.monotonic() - start)
+                if remaining <= 0:
+                    raise types.TranscriptError(
+                        _poll_timeout_message(
+                            transcript_id=transcript_id,
+                            status=response.status,
+                            poll_timeout=poll_timeout,
+                        )
+                    )
+
             # Another waiter may have finished while this request was in
             # flight. Its returned result is this same object: do not erase
             # that terminal response with an older poll.
@@ -126,16 +138,7 @@ class AsyncTranscript(_BaseTranscript):
                 return self
 
             interval = self._client.settings.polling_interval
-            if poll_timeout is not None:
-                remaining = poll_timeout - (time.monotonic() - start)
-                if remaining <= 0:
-                    raise types.TranscriptError(
-                        _poll_timeout_message(
-                            transcript_id=transcript_id,
-                            status=self._transcript.status,
-                            poll_timeout=poll_timeout,
-                        )
-                    )
+            if remaining is not None:
                 interval = min(interval, remaining)
 
             await asyncio.sleep(interval)

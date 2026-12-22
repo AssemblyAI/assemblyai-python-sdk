@@ -81,10 +81,7 @@ class _TranscriptImpl:
                 self.transcript_id,
             )
 
-            if self.transcript.status in TERMINAL_STATUSES:
-                break
-
-            interval = self._client.settings.polling_interval
+            remaining = None
             if poll_timeout is not None:
                 remaining = poll_timeout - (time.monotonic() - start)
                 if remaining <= 0:
@@ -95,6 +92,12 @@ class _TranscriptImpl:
                             poll_timeout=poll_timeout,
                         )
                     )
+
+            if self.transcript.status in TERMINAL_STATUSES:
+                break
+
+            interval = self._client.settings.polling_interval
+            if remaining is not None:
                 interval = min(interval, remaining)
 
             time.sleep(interval)
