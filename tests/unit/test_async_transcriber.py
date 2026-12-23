@@ -558,6 +558,20 @@ async def test_get_by_id_waits_for_completion(httpx_mock: HTTPXMock):
     assert transcript.text == completed["text"]
 
 
+@pytest.mark.parametrize("language_confidence", [None, 0.0])
+async def test_get_by_id_language_detection_fields(
+    httpx_mock: HTTPXMock, language_confidence
+):
+    completed = _completed_response(language_confidence=language_confidence)
+    _mock_poll(httpx_mock, completed)
+
+    async with aai.AsyncTranscriber() as transcriber:
+        transcript = await transcriber.get_by_id(completed["id"])
+
+    assert transcript.language_confidence == language_confidence
+    assert transcript.language_detection_results is None
+
+
 async def test_delete_by_id(httpx_mock: HTTPXMock):
     # Given a transcript that gets deleted
     deleted = factories.generate_dict_factory(

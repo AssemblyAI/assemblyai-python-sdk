@@ -291,6 +291,18 @@ class TranscriptFields:
 
         return self._response().language_codes
 
+    @property
+    def language_confidence(self) -> Optional[float]:
+        "The confidence score for the detected language, between 0 and 1"
+
+        return self._response().language_confidence
+
+    @property
+    def language_detection_results(self) -> Optional[types.LanguageDetectionResults]:
+        "Language detection results, including per-language scores for code switching"
+
+        return self._response().language_detection_results
+
 
 class _BaseTranscript(TranscriptFields):
     """

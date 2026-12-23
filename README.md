@@ -2484,6 +2484,18 @@ print(transcript.id)
 print(transcript.text)
 ```
 
+On both `Transcript` and `AsyncTranscript`, `language_confidence` measures confidence in the detected language. `confidence` measures confidence in the transcribed text. When the API returns code-switching results, you can also read each language's score.
+
+```python
+if transcript.language_confidence is not None:
+    print(transcript.language_code, transcript.language_confidence)
+
+results = transcript.language_detection_results
+if results and results.code_switching_languages:
+    for language in results.code_switching_languages:
+        print(language.language_code, language.confidence)
+```
+
 ### Retrieving Multiple Transcripts as a Group
 
 You can also retrieve multiple existing transcripts and combine them into a single `TranscriptGroup` object. This allows you to perform operations on the transcript group as a single unit.
