@@ -28,8 +28,14 @@ except ImportError:
             "Please install with: pip install 'pydantic>=2.0' 'pydantic-settings>=2.0'"
         ) from None
 
-    # pydantic v1 import (fallback for Python < 3.14)
-    from pydantic.v1 import BaseModel, BaseSettings, ConfigDict, Field, validator
+    try:
+        # Real pydantic 1.x (setup.py still allows >=1.10.17). Import from
+        # `pydantic` the same way TTS/dictation/streaming do: `pydantic.v1`
+        # is a v2 compatibility shim and is missing on some 1.10 installs.
+        from pydantic import BaseModel, BaseSettings, ConfigDict, Field, validator
+    except ImportError:
+        # pydantic v2 without pydantic-settings: v1 compatibility shim
+        from pydantic.v1 import BaseModel, BaseSettings, ConfigDict, Field, validator
 
     pydantic_v2 = False
 
