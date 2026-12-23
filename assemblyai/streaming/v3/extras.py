@@ -471,11 +471,16 @@ class _ChannelMixer:
         # Channels closed via ``close_channel`` — treated as silence so their
         # absence no longer gates mixing for the survivors.
         self._ended: Set[str] = set()
+        # Capture callbacks (mic + system) call ``ChannelStreamer.stream`` from
+        # different threads; ``ingest`` / ``drain`` / ``close_channel`` mutate
+        # the same PCM buffers. Uncontended on the async / single-threaded paths.
+        self._lock = threading.Lock()
 
     def close_channel(self, channel: str) -> None:
         """Mark a channel finished (source ended). Subsequent ``drain`` calls
         stop waiting on it and pad it with silence."""
-        self._ended.add(channel)
+        with self._lock:
+            self._ended.add(channel)
 
     def ingest(
         self,
@@ -484,27 +489,28 @@ class _ChannelMixer:
         on_vad: Optional[Callable[[VadFrame], None]] = None,
     ) -> None:
         samples = _pcm16_to_array(data)
-        self._buffers[channel].extend(samples)
+        with self._lock:
+            self._buffers[channel].extend(samples)
 
-        vad = self._vads[channel]
-        frame_buf = self._vad_frame[channel]
-        received = self._received[channel]
-        for s in samples:
-            frame_buf.append(s / 0x8000)
-            received += 1
-            if len(frame_buf) == self._vad_frame_samples:
-                result = vad.process(frame_buf)
-                frame = VadFrame(
-                    ts=received / self.sample_rate * 1000,
-                    channel=channel,
-                    active=result.active,
-                    rms=result.energy,
-                )
-                self.timeline.push_frame(frame)
-                if on_vad is not None:
-                    on_vad(frame)
-                frame_buf.clear()
-        self._received[channel] = received
+            vad = self._vads[channel]
+            frame_buf = self._vad_frame[channel]
+            received = self._received[channel]
+            for s in samples:
+                frame_buf.append(s / 0x8000)
+                received += 1
+                if len(frame_buf) == self._vad_frame_samples:
+                    result = vad.process(frame_buf)
+                    frame = VadFrame(
+                        ts=received / self.sample_rate * 1000,
+                        channel=channel,
+                        active=result.active,
+                        rms=result.energy,
+                    )
+                    self.timeline.push_frame(frame)
+                    if on_vad is not None:
+                        on_vad(frame)
+                    frame_buf.clear()
+            self._received[channel] = received
 
     def drain(self, force: bool = False) -> List[bytes]:
         """Mix buffered audio into mono PCM chunks, each clamped to
@@ -518,34 +524,35 @@ class _ChannelMixer:
         final ``force`` flush, or once every channel has ended, all buffers are
         zero-padded up to the longest.
         """
-        bufs = [self._buffers[n] for n in self.channels]
-        divisor = len(bufs)
-        out_chunks: List[bytes] = []
-        while True:
-            live = [
-                len(self._buffers[n]) for n in self.channels if n not in self._ended
-            ]
-            if force or not live:
-                mix_len = max((len(b) for b in bufs), default=0)
-            else:
-                mix_len = min(live)
-            if mix_len == 0:
-                break
-            if not force and mix_len < self._min_chunk_samples:
-                break
-            if mix_len > self._max_chunk_samples:
-                mix_len = self._max_chunk_samples
-            out = array("h", bytes(2 * mix_len))
-            for i in range(mix_len):
-                total = 0
+        with self._lock:
+            bufs = [self._buffers[n] for n in self.channels]
+            divisor = len(bufs)
+            out_chunks: List[bytes] = []
+            while True:
+                live = [
+                    len(self._buffers[n]) for n in self.channels if n not in self._ended
+                ]
+                if force or not live:
+                    mix_len = max((len(b) for b in bufs), default=0)
+                else:
+                    mix_len = min(live)
+                if mix_len == 0:
+                    break
+                if not force and mix_len < self._min_chunk_samples:
+                    break
+                if mix_len > self._max_chunk_samples:
+                    mix_len = self._max_chunk_samples
+                out = array("h", bytes(2 * mix_len))
+                for i in range(mix_len):
+                    total = 0
+                    for b in bufs:
+                        total += b[i] if i < len(b) else 0  # pad past buffer end
+                    avg = round(total / divisor)
+                    out[i] = -32768 if avg < -32768 else (32767 if avg > 32767 else avg)
                 for b in bufs:
-                    total += b[i] if i < len(b) else 0  # pad past buffer end
-                avg = round(total / divisor)
-                out[i] = -32768 if avg < -32768 else (32767 if avg > 32767 else avg)
-            for b in bufs:
-                del b[: min(mix_len, len(b))]
-            out_chunks.append(_array_to_pcm16(out))
-        return out_chunks
+                    del b[: min(mix_len, len(b))]
+                out_chunks.append(_array_to_pcm16(out))
+            return out_chunks
 
 
 def _validate_channels(channels: Sequence[str]) -> List[str]:
