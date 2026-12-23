@@ -7,6 +7,36 @@ from tests.unit import factories
 aai.settings.api_key = "test"
 
 
+def test_transcript_language_detection_results(httpx_mock: HTTPXMock):
+    response = factories.generate_dict_factory(
+        factories.TranscriptCompletedResponseFactory
+    )()
+    response.update(
+        language_detection=True,
+        confidence=0.96,
+        language_confidence=0.88,
+        language_detection_results={
+            "code_switching_languages": [
+                {"language_code": "en", "confidence": 0.83},
+                {"language_code": "hi", "confidence": 0.67},
+            ]
+        },
+    )
+    _, transcript = unit_test_utils.submit_mock_transcription_request(
+        httpx_mock,
+        mock_response=response,
+        config=aai.TranscriptionConfig(language_detection=True),
+    )
+
+    languages = transcript.language_detection_results.code_switching_languages
+    assert [(lang.language_code, lang.confidence) for lang in languages] == [
+        ("en", 0.83),
+        ("hi", 0.67),
+    ]
+    assert transcript.language_confidence == 0.88
+    assert transcript.confidence == 0.96
+
+
 def test_language_detection_options_creation():
     """Test that LanguageDetectionOptions can be created with valid parameters."""
     options = aai.LanguageDetectionOptions(
