@@ -9,9 +9,11 @@ from typing import Any, Callable, Iterator, Optional
 import httpx
 
 from ... import client as _client
+from ..._audio import AudioInput
 from ..._multipart import _Aborted, _as_bytes
 from . import api
 from ._base import AudioSource, _DictationTranscriberImpl, check_config
+from ._recording import Recording
 from .models import DictationConfig, DictationResponse
 
 
@@ -183,19 +185,14 @@ class DictationLiveSession:
 
 class DictationTranscriber:
     """
-    Transcribes dictated audio as it is spoken: audio in, transcript out, one
-    request.
+    Transcribes a finished recording or a live dictation in one request.
 
-    Targets the Dictation API (`dictation.assemblyai.com`), tuned for short
-    dictated clips. The audio is uploaded while it is still being produced —
-    from a callback with `open_live()`, or from an iterator or file object
-    with `transcribe_live()` — so the upload and every speech segment but the
-    last are done by the time the speaker stops. Audio you already hold whole
-    (bytes, or a local path) goes to `transcribe_live()` too; it travels the
-    same connection as a single chunk. Like `SyncTranscriber` there is no job
-    id and no polling, and no URL ingestion. Beyond the transcript it can run
-    a follow-up LLM pass: set `llm_instruction` on the config and read
-    `result.final_text`.
+    Use `transcribe()` for a finished recording, including compressed audio.
+    To upload as the speaker talks, push audio from a callback with
+    `open_live()` or pass a producer to `transcribe_live()`. All three use
+    the Dictation API (`dictation.assemblyai.com`) and return the transcript
+    and optional LLM rewrite together. Read `result.final_text` for the
+    rewrite when available or the original transcript otherwise.
 
     Example:
         ```python
@@ -268,6 +265,54 @@ class DictationTranscriber:
         check_config(type(self).__name__, config)
 
         self._impl.config = config
+
+    def transcribe(
+        self,
+        data: AudioInput,
+        config: Optional[DictationConfig] = None,
+        *,
+        filename: Optional[str] = None,
+    ) -> DictationResponse:
+        """
+        Transcribes a finished recording of up to 20 minutes and 256 MB.
+
+        Accepts WAV, raw S16LE PCM, AAC, MP3, M4A, Ogg/Opus, FLAC and WebM.
+        The service starts transcribing once the entire recording arrives.
+        Use `transcribe_live()` or `open_live()` while recording.
+
+        Args:
+            data: Local path, audio bytes or a binary file object. The client
+                reads files from their current position and leaves caller-owned
+                files open.
+            config: Options for this call. Defaults to the transcriber's
+                config. Set both `sample_rate` and `channels` for raw PCM.
+            filename: Override the name used to select the audio format.
+                Pass a name such as `"note.webm"` for compressed bytes.
+                Unnamed data defaults to WAV unless PCM is configured.
+
+        Raises:
+            TypeError: For unsupported input or a config of the wrong type.
+            ValueError: For a URL or incomplete PCM settings.
+            DictationError: If the service rejects the recording.
+
+        Example:
+            ```python
+            result = aai.DictationTranscriber().transcribe("memo.m4a")
+            print(result.final_text)
+            ```
+        """
+        owner = type(self).__name__
+        check_config(owner, config)
+        recording = Recording(data, config or self.config, filename, owner)
+        try:
+            return api.transcribe(
+                self._client.http_client,
+                base_url=self._client.settings.dictation_base_url,
+                recording=recording,
+                timeout=self._client.settings.dictation_http_timeout,
+            )
+        finally:
+            recording.close()
 
     def transcribe_live(
         self,

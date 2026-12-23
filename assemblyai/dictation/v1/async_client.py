@@ -11,9 +11,11 @@ import httpx
 from typing_extensions import Self
 
 from ... import async_client as _async_client
+from ..._audio import AudioInput
 from ..._multipart import _Aborted, _as_bytes
 from . import api, async_api
 from ._base import AsyncAudioSource, _config_to_json, check_config, resolve_source
+from ._recording import Recording
 from .models import DictationConfig, DictationResponse
 
 _T = TypeVar("_T")
@@ -185,8 +187,8 @@ class AsyncDictationTranscriber:
 
     Same audio sources (an async or plain iterable of chunks, a file object,
     bytes or a local path — no URLs), same `DictationConfig`, same
-    `DictationResponse` and `DictationError`, with `transcribe_live()` and
-    `warm()` as coroutines and `open_live()` returning an
+    `DictationResponse` and `DictationError`, with `transcribe()`,
+    `transcribe_live()` and `warm()` as coroutines and `open_live()` returning an
     `AsyncDictationLiveSession`. Use it in asyncio code (FastAPI, aiohttp,
     voice agents), where the threaded `DictationTranscriber` would block the
     loop.
@@ -249,6 +251,48 @@ class AsyncDictationTranscriber:
         """The `AsyncClient` this transcriber sends requests with."""
 
         return self._client
+
+    async def transcribe(
+        self,
+        data: AudioInput,
+        config: Optional[DictationConfig] = None,
+        *,
+        filename: Optional[str] = None,
+    ) -> DictationResponse:
+        """
+        Transcribes a finished recording of up to 20 minutes and 256 MB.
+
+        The asyncio counterpart of `DictationTranscriber.transcribe()`.
+        File operations run in a worker thread. The same formats, PCM
+        settings and errors apply to both clients.
+
+        Args:
+            data: Local path, audio bytes or a binary file object read from
+                its current position. Caller-owned files stay open.
+            config: Options for this call, overriding the default config.
+            filename: Name used to determine the audio format, for example
+                `"note.webm"` for a browser upload.
+
+        Example:
+            ```python
+            async with aai.AsyncDictationTranscriber() as transcriber:
+                result = await transcriber.transcribe(audio, filename="note.webm")
+            ```
+        """
+        owner = type(self).__name__
+        check_config(owner, config)
+        recording = await _run_in_thread(
+            Recording, data, config or self.config, filename, owner
+        )
+        try:
+            return await async_api.transcribe(
+                self._client.http_client,
+                base_url=self._client.settings.dictation_base_url,
+                recording=recording,
+                timeout=self._client.settings.dictation_http_timeout,
+            )
+        finally:
+            await _run_in_thread(recording.close)
 
     async def transcribe_live(
         self,

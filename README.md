@@ -113,7 +113,7 @@ aai.settings.api_key = f"{ASSEMBLYAI_API_KEY}"
 | `assemblyai.prerecorded.v2.AsyncTranscriber` | The same, from asyncio code |
 | `assemblyai.sync.v1.SyncTranscriber` | Short clips (≤120s, ≤40MB) where you want the transcript back in one request, at the lowest latency — from a file you already have (`transcribe()`) or uploaded while it is still being recorded (`open_live()`, `transcribe_live()`) |
 | `assemblyai.sync.v1.AsyncSyncTranscriber` | The same, from asyncio code |
-| `assemblyai.dictation.v1.DictationTranscriber` | Dictation: short spoken notes uploaded as they are spoken, returned as one transcript with an optional LLM rewrite (`final_text`). Push audio from a callback (`open_live()`) or hand over an iterator, file object, bytes or path (`transcribe_live()`) |
+| `assemblyai.dictation.v1.DictationTranscriber` | Voice notes with an optional LLM rewrite. Send a finished recording with `transcribe()` or upload while recording with `open_live()` or `transcribe_live()` |
 | `assemblyai.dictation.v1.AsyncDictationTranscriber` | The same, from asyncio code |
 | `assemblyai.streaming.v3.RealTimeTranscriber` | Live audio (microphone, telephony, voice agents), transcribed as it arrives over a websocket session |
 | `assemblyai.streaming.v3.AsyncRealTimeTranscriber` | The same, from asyncio code |
@@ -690,9 +690,41 @@ except aai.SyncTranscriptError as error:
 
 ### **Dictation Examples**
 
-`aai.DictationTranscriber` is for dictation: a person speaks a short note and gets it back as text, optionally cleaned up or reformatted by an LLM. It has one connection, the live upload — audio is sent as it is spoken, the service transcribes each speech segment as it lands, and when the speaker stops what remains is the final segment and the LLM pass. There is no job id and no polling. Audio must be WAV or raw 16-bit PCM, up to 120 s per request.
+`aai.DictationTranscriber` turns a voice note into text in a single request. Choose the method based on when the audio is available.
 
-The result is a `DictationResponse`: `text` is the raw transcript, `llm_response` the rewritten text when the LLM pass ran, and `final_text` is the one to show the user — the rewrite when there is one, the raw transcript otherwise.
+- **Finished recording** — `transcribe()` accepts up to 20 minutes and 256 MB, including compressed audio. The service starts transcribing once the upload finishes.
+- **Live dictation** — `open_live()` and `transcribe_live()` upload as you speak and accept up to 120 seconds of WAV or raw 16-bit PCM.
+
+Both return a `DictationResponse`. Read `text` for the original transcript, `llm_response` for the optional rewrite, or `final_text` for the rewrite with the original transcript as a fallback.
+
+<details>
+  <summary>Transcribe a finished recording (`transcribe()`)</summary>
+
+Use a local path, bytes or a binary file object. The file extension selects the audio format. Supported formats are WAV, raw S16LE PCM, AAC, MP3, M4A, Ogg/Opus, FLAC and WebM.
+
+```python
+import assemblyai as aai
+
+aai.settings.api_key = "<YOUR_API_KEY>"
+config = aai.DictationConfig(llm_instruction="Turn this note into a task list.")
+
+with aai.DictationTranscriber() as transcriber:
+    result = transcriber.transcribe("voice-memo.m4a", config)
+    print(result.final_text)
+```
+
+For compressed bytes from a browser or an unnamed upload, supply a `filename` with the correct extension. The client uses the name to set the audio part's Content-Type. Unnamed bytes default to WAV. For raw PCM, set both `sample_rate` and `channels` on the config.
+
+```python
+async def transcribe_upload(webm_bytes: bytes) -> str:
+    async with aai.AsyncDictationTranscriber() as transcriber:
+        result = await transcriber.transcribe(webm_bytes, filename="note.webm")
+        return result.final_text
+```
+
+The SDK reads files in chunks starting at the current position. You keep ownership of any file object you pass in. The async client reads files in a worker thread.
+
+</details>
 
 <details>
   <summary>Dictate from a microphone (`open_live()`)</summary>
@@ -733,7 +765,7 @@ The server aborts an upload that goes silent for long, so keep writing until the
 
 When the audio already comes as something you can iterate, or as a file object that fills over time, hand it to `transcribe_live()` directly. It blocks until the audio ends and returns the transcript. `open_live()` is this method with a queue in front of it.
 
-Audio you already hold whole — raw `bytes`, or a local path — goes to `transcribe_live()` too. It travels the same connection as a single chunk; there is no separate buffered request.
+Passing bytes or a local path to `transcribe_live()` still sends a single chunk to the live endpoint. For compressed audio or a recording longer than 120 seconds, use `transcribe()`.
 
 ```python
 import subprocess
@@ -854,7 +886,7 @@ config = aai.DictationConfig(
 result = aai.DictationTranscriber().transcribe_live("./note.wav", config=config)
 ```
 
-`stt_prompt` describes the situation the audio was recorded in and steers the decoder as it writes the transcript; `llm_instruction` (or your own `llm` request, never both) reshapes that transcript afterwards. `sample_rate` and `channels` are required only for raw PCM; WAV carries them in its own header. A config passed to `transcribe_live()` or `open_live()` overrides the transcriber's default config for that call. `DictationConfig` rejects unknown fields, so a typo or a sync-only option surfaces as a validation error instead of a setting that quietly does nothing.
+`stt_prompt` describes the situation the audio was recorded in and steers the decoder as it writes the transcript; `llm_instruction` (or your own `llm` request, never both) reshapes that transcript afterwards. `sample_rate` and `channels` are required only for raw PCM; WAV carries them in its own header. A config passed to `transcribe()`, `transcribe_live()` or `open_live()` overrides the transcriber's default config for that call. `DictationConfig` rejects unknown fields, so a typo or a sync-only option surfaces as a validation error instead of a setting that quietly does nothing.
 
 </details>
 
@@ -880,7 +912,7 @@ with aai.DictationTranscriber() as transcriber:
 <details>
   <summary>Use it from asyncio (`AsyncDictationTranscriber`)</summary>
 
-`aai.AsyncDictationTranscriber` is the asyncio counterpart — same audio sources, config, result and errors, with `transcribe_live()` and `warm()` as coroutines. `open_live()` returns an `AsyncDictationLiveSession`: `write()` and `close()` are plain functions so a callback can call them, and `result()` and `abort()` are coroutines. The request runs as a task on the event loop. `write()` must be called on the loop's thread; from an audio library's capture thread, schedule it with `loop.call_soon_threadsafe(session.write, chunk)`.
+`aai.AsyncDictationTranscriber` is the asyncio counterpart — same audio sources, config, result and errors, with `transcribe()`, `transcribe_live()` and `warm()` as coroutines. `open_live()` returns an `AsyncDictationLiveSession`: `write()` and `close()` are plain functions so a callback can call them, and `result()` and `abort()` are coroutines. The request runs as a task on the event loop. `write()` must be called on the loop's thread; from an audio library's capture thread, schedule it with `loop.call_soon_threadsafe(session.write, chunk)`.
 
 ```python
 import asyncio

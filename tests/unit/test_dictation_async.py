@@ -733,8 +733,7 @@ async def test_live_session_surfaces_server_errors(httpx_mock: HTTPXMock):
     assert exc.value.retry_after == 3
 
 
-async def test_the_buffered_endpoint_is_never_requested(httpx_mock: HTTPXMock):
-    """No entry point on the asyncio client posts to `/v1/transcribe`."""
+async def test_live_methods_never_use_the_recording_endpoint(httpx_mock: HTTPXMock):
     for _ in range(4):  # one per request; older pytest-httpx has no is_reusable
         _mock_ok(httpx_mock)
 
