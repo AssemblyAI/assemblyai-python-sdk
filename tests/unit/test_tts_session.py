@@ -1138,3 +1138,33 @@ def test_a_session_over_ws_passes_no_tls_context(mocker, monkeypatch):
     [(uri, kwargs)] = calls
     assert uri.startswith("ws://localhost:8080/v1/ws?")
     assert not {"ssl", "ssl_context"} & kwargs.keys()
+
+
+def test_a_refused_flush_or_cancel_leaves_the_flush_ids_alone(server):
+    with aai.TTSSession() as session:
+        session.cancel()
+
+    for send in (session.flush, session.cancel):
+        with pytest.raises(RuntimeError, match="not open"):
+            send()
+
+    assert session._next_flush_id == 1
+    assert session._cancelled_before == 0
+    assert 1 not in session._cancel_ids
+
+
+def test_a_refused_send_after_a_reconnect_keeps_the_new_ids(server, mocker):
+    session = aai.TTSSession()
+
+    def reconnect_then_refuse(frame):
+        session._reset()  # connect() from another thread during the send
+        raise RuntimeError("refused")
+
+    mocker.patch.object(session, "_send", reconnect_then_refuse)
+
+    for send in (session.flush, session.cancel):
+        with pytest.raises(RuntimeError, match="refused"):
+            send()
+
+        assert session._next_flush_id == 0
+        assert session._cancelled_before == -1
