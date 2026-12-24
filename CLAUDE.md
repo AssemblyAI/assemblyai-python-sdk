@@ -509,7 +509,7 @@ with aai.TTSSession(config=aai.TTSConfig(voice_id="aai-montgomery")) as session:
 
 `aai.LLMGateway` is a client for AssemblyAI's LLM Gateway: model listing, OpenAI-shaped chat
 completions routed to OpenAI/Claude/Gemini/Bedrock models, and speech understanding over an
-existing transcript. It targets `llm-gateway.assemblyai.com` and rides on the same
+existing transcript. It targets `llmgw.us.assemblyai.com` and rides on the same
 `Client`/`AsyncClient` as the rest of the SDK.
 
 ```python
@@ -621,7 +621,7 @@ readable as an attribute without an SDK upgrade, and collections the server send
 read as empty (`completion.choices` is always a list).
 
 **Settings**: `aai.settings.llm_gateway_base_url` (default
-`https://llm-gateway.assemblyai.com`) and `aai.settings.llm_gateway_http_timeout` (default
+`https://llmgw.us.assemblyai.com`) and `aai.settings.llm_gateway_http_timeout` (default
 `30.0`), both overridable via `ASSEMBLYAI_LLM_GATEWAY_BASE_URL` /
 `ASSEMBLYAI_LLM_GATEWAY_HTTP_TIMEOUT`.
 

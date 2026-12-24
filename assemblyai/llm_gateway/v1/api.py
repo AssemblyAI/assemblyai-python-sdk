@@ -86,7 +86,7 @@ def list_models(
     Args:
         client: the HTTP client (carries the `authorization` header, though
             this endpoint does not require one).
-        base_url: the LLM Gateway base URL, e.g. `https://llm-gateway.assemblyai.com`.
+        base_url: the LLM Gateway base URL, e.g. `https://llmgw.us.assemblyai.com`.
         timeout: per-request timeout in seconds.
 
     Raises: `LLMGatewayError` on any non-200 response.

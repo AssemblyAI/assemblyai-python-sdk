@@ -1132,7 +1132,7 @@ with aai.TTSSession(word_timestamps=True) as session:
         play(chunk)
 ```
 
-`word_timestamps` was called `word_boundaries` before 1.12.0. The earlier names still work as deprecated aliases: `word_boundaries=True` maps to `word_timestamps=True` with a `DeprecationWarning` (passing both with different values raises `ValueError`), a `TTSEvents.WordBoundaries` handler receives the same events as a `TTSEvents.WordTimestamps` one, and `TTSWordBoundariesEvent` is the same class as `TTSWordTimestampsEvent`. The session always sends `word_timestamps` and reads the word timings frame under either name, so it also works with a server that still answers with the earlier names.
+`word_timestamps` was called `word_boundaries` before 1.13.0. The earlier names still work as deprecated aliases: `word_boundaries=True` maps to `word_timestamps=True` with a `DeprecationWarning` (passing both with different values raises `ValueError`), a `TTSEvents.WordBoundaries` handler receives the same events as a `TTSEvents.WordTimestamps` one, and `TTSWordBoundariesEvent` is the same class as `TTSWordTimestampsEvent`. The session always sends `word_timestamps` and reads the word timings frame under either name, so it also works with a server that still answers with the earlier names.
 
 A refusal of the session raises `TTSError` from the `with`; a failure mid-session raises it from the next `audio()` iteration or send, and reaches the `Error` handler. On a session `status_code` is `None` (there is no HTTP status), `request_id` is the session id and `body["close_code"]` is the WebSocket close code (`biometric_terms_not_accepted` is a `3006`, `auth_unavailable` a retryable `1011`); `retryable=True` means a new session can succeed, such as after an `inactivity_timeout`.
 
@@ -1952,8 +1952,9 @@ A stream sends its request when iteration starts, so for a stream the iteration 
 ```python
 import assemblyai as aai
 
-# default: https://llm-gateway.assemblyai.com
-aai.settings.llm_gateway_base_url = "https://llm-gateway.assemblyai.com"
+# default: https://llmgw.us.assemblyai.com (US)
+# for the EU data zone: https://llmgw.eu.assemblyai.com
+aai.settings.llm_gateway_base_url = "https://llmgw.us.assemblyai.com"
 
 # The HTTP timeout in seconds for LLM Gateway requests, default is 30.0
 aai.settings.llm_gateway_http_timeout = 60.0
