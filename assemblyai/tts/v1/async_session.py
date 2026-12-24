@@ -16,6 +16,7 @@ from .._base_ws import (
     handshake_error,
     max_generate_chars,
     resolve_settings,
+    resolve_word_timestamps,
 )
 from .models import TTSConfig, TTSError
 from .ws_models import (
@@ -25,6 +26,8 @@ from .ws_models import (
     close_code_and_reason,
     error_from_close,
     error_from_frame,
+    event_name,
+    handler_name,
     parse_event,
 )
 
@@ -89,7 +92,8 @@ class AsyncTTSSession:
         client: Optional[_async_client.AsyncClient] = None,
         api_key: Optional[str] = None,
         token: Optional[str] = None,
-        word_boundaries: bool = False,
+        word_timestamps: Optional[bool] = None,
+        word_boundaries: Optional[bool] = None,
         inactivity_timeout: Optional[int] = None,
         connect_timeout: float = 10.0,
         terminate_timeout: float = 10.0,
@@ -103,7 +107,9 @@ class AsyncTTSSession:
             type(self).__name__, client.settings if client else None, api_key, token
         )
         self._token = token
-        self._word_boundaries = word_boundaries
+        self._word_timestamps = resolve_word_timestamps(
+            word_timestamps, word_boundaries
+        )
         self._inactivity_timeout = inactivity_timeout
         self._connect_timeout = connect_timeout
         self._terminate_timeout = terminate_timeout
@@ -125,14 +131,14 @@ class AsyncTTSSession:
         self.error: Optional[TTSError] = None
 
     def on(self, event: Union[TTSEvents, str], handler: _Handler) -> None:
-        """Registers `handler(event)`, a function or coroutine function."""
+        """
+        Registers `handler(event)`, a function or coroutine function.
 
-        name = str(event)
-        if name not in TTSEvents.__members__:
-            raise ValueError(
-                f"unknown event {name!r}; one of {', '.join(TTSEvents.__members__)}"
-            )
-        self._handlers.setdefault(name, []).append(handler)
+        `TTSEvents.WordBoundaries` is a deprecated alias of `WordTimestamps`:
+        its handlers receive the same events.
+        """
+
+        self._handlers.setdefault(handler_name(event), []).append(handler)
 
     async def connect(self) -> TTSBeginEvent:
         """Opens the socket and waits for `Begin`; see `TTSSession.connect`."""
@@ -168,7 +174,7 @@ class AsyncTTSSession:
             self.config,
             token=self._token,
             api_key=self._settings.api_key,
-            word_boundaries=self._word_boundaries,
+            word_timestamps=self._word_timestamps,
             inactivity_timeout=self._inactivity_timeout,
         )
         try:
@@ -506,7 +512,7 @@ class AsyncTTSSession:
             self._put(("cancelled", cancel_id, None))
         elif kind == "Termination":
             self.termination = event
-        await self._emit(str(kind), event)
+        await self._emit(event_name(kind), event)
         if kind == "Termination":
             self._stopped.set()
             self._put(("closed", None, None))
