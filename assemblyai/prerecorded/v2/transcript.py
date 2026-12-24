@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import functools
+import logging
 import time
 from typing import List, Optional
 
@@ -16,9 +17,16 @@ from . import api
 from ._base import (
     TERMINAL_STATUSES,
     _BaseTranscript,
+    _poll_retry_timeout_message,
     _poll_timeout_message,
     config_from_response,
+    is_retryable_poll_error,
+    poll_retry_delay,
+    poll_retry_exhausted_error,
+    poll_retry_log_message,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class _TranscriptImpl:
@@ -63,6 +71,15 @@ class _TranscriptImpl:
         """
         polls the given transcript until we have a status other than `processing` or `queued`
 
+        A poll that fails with a transient error — an httpx transport error, or
+        a 408/429/500/502/503/504 — is retried up to
+        `settings.poll_max_consecutive_errors` times in a row, with an
+        exponential, jittered backoff from `settings.polling_interval` (or the
+        server's `Retry-After` delay, when it sends one). A successful poll
+        resets the count. Any other error is raised at once. When retries run
+        out, the error names the transcript id so the job can be picked back up
+        with `Transcript.get_by_id`.
+
         Args:
             `poll_timeout`: How long to poll, in seconds. `None` polls until the
                 transcript reaches a terminal status.
@@ -72,19 +89,75 @@ class _TranscriptImpl:
                 "Cannot wait for completion. The internal transcript ID is None."
             )
 
+        settings = self._client.settings
+        max_consecutive_errors = settings.poll_max_consecutive_errors
+        consecutive_errors = 0
+
         start = time.monotonic()
 
         while True:
-            # No try-except - if there is an HTTP error then surface it to user
-            self.transcript = api.get_transcript(
-                self._client.http_client,
-                self.transcript_id,
-            )
+            try:
+                self.transcript = api.get_transcript(
+                    self._client.http_client,
+                    self.transcript_id,
+                )
+            except Exception as error:
+                # Only this poll GET is retried: it is idempotent. The POSTs
+                # (`create_transcript`, `upload_file`) deliberately are not —
+                # retrying one would start a second billable job.
+                if not is_retryable_poll_error(error):
+                    raise
+
+                if consecutive_errors >= max_consecutive_errors:
+                    raise poll_retry_exhausted_error(
+                        error,
+                        transcript_id=self.transcript_id,
+                        retries=max_consecutive_errors,
+                    ) from error
+
+                consecutive_errors += 1
+                delay = poll_retry_delay(
+                    settings=settings,
+                    consecutive_errors=consecutive_errors,
+                    retry_after=(
+                        error.retry_after
+                        if isinstance(error, types.TranscriptError)
+                        else None
+                    ),
+                )
+
+                if poll_timeout is not None:
+                    remaining = poll_timeout - (time.monotonic() - start)
+                    if remaining <= 0:
+                        raise types.TranscriptError(
+                            _poll_retry_timeout_message(
+                                transcript_id=self.transcript_id,
+                                poll_timeout=poll_timeout,
+                                error=error,
+                            ),
+                            transcript_id=self.transcript_id,
+                        ) from error
+                    delay = min(delay, remaining)
+
+                logger.warning(
+                    poll_retry_log_message(
+                        transcript_id=self.transcript_id,
+                        consecutive_errors=consecutive_errors,
+                        max_consecutive_errors=max_consecutive_errors,
+                        delay=delay,
+                        error=error,
+                    )
+                )
+
+                time.sleep(delay)
+                continue
+
+            consecutive_errors = 0
 
             if self.transcript.status in TERMINAL_STATUSES:
                 break
 
-            interval = self._client.settings.polling_interval
+            interval = settings.polling_interval
             if poll_timeout is not None:
                 remaining = poll_timeout - (time.monotonic() - start)
                 if remaining <= 0:
@@ -93,7 +166,8 @@ class _TranscriptImpl:
                             transcript_id=self.transcript_id,
                             status=self.transcript.status,
                             poll_timeout=poll_timeout,
-                        )
+                        ),
+                        transcript_id=self.transcript_id,
                     )
                 interval = min(interval, remaining)
 
@@ -259,12 +333,21 @@ class Transcript(_BaseTranscript):
         """
         Polls the transcript until its status is `completed` or `error`.
 
+        Transient poll failures (an httpx transport error, or a
+        408/429/500/502/503/504) are retried with a bounded, jittered backoff
+        that honors the server's `Retry-After`; see
+        `settings.poll_max_consecutive_errors`. Permanent errors are raised at
+        once. A transcript that outlives the call — because `poll_timeout`
+        elapsed or `settings.poll_max_consecutive_errors` retries ran out — is
+        named by id in the error, so `Transcript.get_by_id` can pick it back up.
+
         Args:
             poll_timeout: How long to poll, in seconds. `None` polls until the
                 transcript reaches a terminal status.
 
         Raises:
-            TranscriptError: if `poll_timeout` elapses first.
+            TranscriptError: if `poll_timeout` elapses first, or if polling
+                keeps failing past `settings.poll_max_consecutive_errors`.
         """
         self._impl.wait_for_completion(poll_timeout=poll_timeout)
 

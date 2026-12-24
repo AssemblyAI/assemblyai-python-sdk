@@ -38,6 +38,9 @@ def upload_file(
     Returns: The URL of the uploaded audio file.
     """
 
+    # Deliberately not retried: uploading again would store the audio twice,
+    # and the caller cannot tell a re-upload from a duplicate. Only the
+    # transcript poll GET retries.
     response = client.post(
         ENDPOINT_UPLOAD,
         content=audio_file,
