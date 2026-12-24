@@ -107,6 +107,7 @@ class _FakeServer:
         self.answer_flush = answer_flush
         self.generate_delay = 0.0
         self.closing: Optional[List[Any]] = None
+        self.cancelled: dict = {"type": "Cancelled", "audio_duration_seconds": 0.1}
         if begin is not None:
             self.push(begin)
 
@@ -148,7 +149,7 @@ class _FakeServer:
         elif kind == "Cancel":
             self.flush_id += 1
             self.text = ""
-            self.push({"type": "Cancelled", "audio_duration_seconds": 0.1})
+            self.push(self.cancelled)
         elif kind == "Terminate":
             self.push(_TERMINATION)
             self.push(_closed_ok())
@@ -774,6 +775,28 @@ def test_word_timestamps_and_cancelled_reach_their_handlers(server):
     assert words[0].words[0].word == "Hello"
     assert cancelled[0].audio_duration_seconds == 0.1
     assert [f["type"] for f in server.sent].count("KeepAlive") == 1
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        pytest.param({"total_input_char_length": 58}, 58, id="reported"),
+        pytest.param({}, None, id="not-reported"),
+    ],
+)
+def test_cancelled_carries_the_billed_characters(server, fields, expected):
+    # GIVEN a server whose Cancelled frame has the count, or leaves it out
+    server.cancelled.update(fields)
+    cancelled = []
+
+    # WHEN a request is cancelled
+    with aai.TTSSession() as session:
+        session.on(aai.TTSEvents.Cancelled, cancelled.append)
+        session.generate("Never spoken.")
+        session.cancel()
+
+    # THEN the event has the count, or None
+    assert [event.total_input_char_length for event in cancelled] == [expected]
 
 
 @pytest.mark.parametrize("value", [True, False])
