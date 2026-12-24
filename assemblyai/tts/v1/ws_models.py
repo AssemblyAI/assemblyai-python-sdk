@@ -176,6 +176,11 @@ class TTSCancelledEvent(BaseModel):
     audio_duration_seconds: float
     "Audio streamed for the cancelled request before it stopped."
 
+    total_input_char_length: Optional[int] = None
+    """The session's billed characters through this `Cancel`: a running total
+    for the session, not a count for the cancelled request. The last total is
+    in `TTSTerminationEvent`. `None` when the server does not report it."""
+
 
 class TTSTerminationEvent(BaseModel):
     """The session's summary, after `Terminate`."""
