@@ -892,6 +892,23 @@ def test_begin_reports_word_timestamps_under_either_key_set(
         assert (begin.word_timestamps, begin.word_timestamps_requested) == expected
 
 
+@pytest.mark.parametrize("sent", ["word_timestamps", "word_boundaries"])
+def test_begin_configuration_has_the_word_timings_keys_under_both_names(mocker, sent):
+    configuration = {"model": "m", sent: False, f"{sent}_requested": True}
+    fake = _FakeServer(begin={**_BEGIN, "configuration": configuration})
+    mocker.patch("assemblyai.tts.v1.session.websocket_connect", return_value=fake)
+
+    with aai.TTSSession() as session:
+        assert session.begin is not None
+        assert session.begin.configuration == {
+            "model": "m",
+            "word_timestamps": False,
+            "word_timestamps_requested": True,
+            "word_boundaries": False,
+            "word_boundaries_requested": True,
+        }
+
+
 def test_a_temporary_token_goes_in_the_query_and_not_the_header(server, monkeypatch):
     monkeypatch.setattr(aai.settings, "api_key", None)  # a token needs no key
     with aai.TTSSession(token="tmp-token", inactivity_timeout=30):

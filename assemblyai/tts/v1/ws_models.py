@@ -89,7 +89,10 @@ class TTSBeginEvent(BaseModel):
     configuration: Dict[str, Any] = Field(default_factory=dict)
     """The session as created: the effective connect parameters, `model`,
     `voice_id`, `session_ttl_sec`, `limits` and more. An open set; empty
-    when the API sends none."""
+    when the API sends none. The word timings keys are there under both their
+    current names (`word_timestamps`, `word_timestamps_requested`) and their
+    earlier ones (`word_boundaries`, `word_boundaries_requested`), whichever
+    the API answered with."""
 
     @property
     def word_timestamps(self) -> Optional[bool]:
@@ -191,6 +194,12 @@ class TTSTerminationEvent(BaseModel):
 # session sent, `word_timestamps` or the earlier `word_boundaries`.
 _WORD_TIMESTAMPS_FRAMES = frozenset({"WordTimestamps", "WordBoundaries"})
 
+# The word timings keys of `Begin.configuration`, each with its earlier name.
+_WORD_TIMESTAMPS_KEYS = (
+    ("word_timestamps", "word_boundaries"),
+    ("word_timestamps_requested", "word_boundaries_requested"),
+)
+
 
 def _configured_flag(configuration: Dict[str, Any], key: str) -> Optional[bool]:
     """
@@ -205,6 +214,23 @@ def _configured_flag(configuration: Dict[str, Any], key: str) -> Optional[bool]:
         if isinstance(value, bool):
             return value
     return None
+
+
+def _with_both_names(configuration: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    `configuration` with each word timings key under both its names. The API
+    answers with the names of the setting the client sent, so code that reads
+    the earlier ones keeps working now that the session sends
+    `word_timestamps`.
+    """
+
+    filled = dict(configuration)
+    for key, earlier in _WORD_TIMESTAMPS_KEYS:
+        if key in configuration:
+            filled.setdefault(earlier, configuration[key])
+        elif earlier in configuration:
+            filled[key] = configuration[earlier]
+    return filled
 
 
 def handler_name(event: Union[TTSEvents, str]) -> str:
@@ -250,7 +276,11 @@ def parse_event(data: Dict[str, Any]) -> Any:
         )
     if kind == "Begin":
         return _parse(
-            TTSBeginEvent, {**data, "configuration": data.get("configuration") or {}}
+            TTSBeginEvent,
+            {
+                **data,
+                "configuration": _with_both_names(data.get("configuration") or {}),
+            },
         )
     if kind == "FlushDone":
         return _parse(TTSFlushDoneEvent, data)
