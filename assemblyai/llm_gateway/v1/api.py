@@ -47,11 +47,19 @@ def _error_from_response(response: httpx.Response) -> types.LLMGatewayError:
     if not message:
         message = f"LLM Gateway request failed with status {response.status_code}"
 
+    retry_after_header = response.headers.get("retry-after")
+    retry_after = (
+        int(retry_after_header)
+        if retry_after_header and retry_after_header.isdigit()
+        else None
+    )
+
     return types.LLMGatewayError(
         message,
         status_code=response.status_code,
         request_id=request_id,
         errors=errors,
+        retry_after=retry_after,
     )
 
 

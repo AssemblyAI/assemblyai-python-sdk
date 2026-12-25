@@ -1922,12 +1922,13 @@ gateway = aai.LLMGateway()
 try:
     gateway.chat.completions.create(model="claude-sonnet-5", messages=[{"role": "user", "content": "hi"}])
 except aai.LLMGatewayError as error:
-    print(error.status_code, error.request_id, error.errors, str(error))
+    print(error.status_code, error.request_id, error.errors, error.retry_after, str(error))
 ```
 
 - `.status_code` — the HTTP status
 - `.request_id` — for support correlation
 - `.errors` — validation messages when the server sent any (e.g. a failed `understanding.validate()`), `None` otherwise
+- `.retry_after`: seconds to wait before retrying, from the `Retry-After` header that every 429 includes, `None` otherwise
 
 A stream sends its request when iteration starts, so for a stream the iteration raises the error: before the first chunk if the request is refused, or after the chunks already received if the body is cut mid-stream (retry the request then).
 

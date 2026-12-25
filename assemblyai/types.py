@@ -82,7 +82,9 @@ class LLMGatewayError(AssemblyAIError):
     401s raised by auth middleware before a request reaches a route handler
     (`{"error", "status", "request_id"}`). Both resolve to this one class;
     `request_id` and `errors` (validation messages, when present) are
-    populated from whichever shape the server sent.
+    populated from whichever shape the server sent. `retry_after` (seconds)
+    is set when the response includes a `Retry-After` header, as every 429
+    does.
     """
 
     def __init__(
@@ -91,10 +93,12 @@ class LLMGatewayError(AssemblyAIError):
         status_code: Optional[int] = None,
         request_id: Optional[str] = None,
         errors: Optional[List[str]] = None,
+        retry_after: Optional[int] = None,
     ):
         super().__init__(message, status_code)
         self.request_id = request_id
         self.errors = errors
+        self.retry_after = retry_after
 
 
 class SyncTranscriptError(AssemblyAIError):
