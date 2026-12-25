@@ -174,14 +174,22 @@ async def aiter_chunks(data: AsyncAudioChunks) -> AsyncIterator[bytes]:
     Yields audio pieces from an async iterable, a file object, or a plain
     iterable.
 
-    A file object is read in a worker thread, so a `read()` that blocks on a
-    pipe or socket does not stall the event loop. A plain iterable is accepted
-    so one producer can feed both transcribers, but it is consumed inline and
-    so must not block.
+    A stream reader (`asyncio.StreamReader`, or aiohttp's) is read in bounded
+    pieces: iterating one splits the audio at newline bytes, and fails when
+    none turns up within its limit. A file object is read in a worker thread,
+    so a `read()` that blocks on a pipe or socket does not stall the event
+    loop. A plain iterable is accepted so one producer can feed both
+    transcribers, but it is consumed inline and so must not block.
 
     Raises `TypeError` on the first piece that is not bytes-like.
     """
-    if hasattr(data, "__aiter__"):
+    if hasattr(data, "readexactly"):
+        while True:
+            chunk = await data.read(_STREAM_READ_SIZE)  # type: ignore[union-attr]
+            if not chunk:
+                return
+            yield _as_bytes(chunk)
+    elif hasattr(data, "__aiter__"):
         async for chunk in data:  # type: ignore[union-attr]
             yield _as_bytes(chunk)
     elif hasattr(data, "read"):
