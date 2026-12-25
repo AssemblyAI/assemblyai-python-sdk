@@ -219,6 +219,66 @@ def test_error_handles_legacy_auth_error_envelope(httpx_mock: HTTPXMock):
     assert "Authentication error" in str(error)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_rate_limit_surfaces_retry_after(httpx_mock: HTTPXMock, stream: bool):
+    # Given the documented 429 body with a Retry-After header
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=429,
+        json={
+            "request_id": "req-429",
+            "message": "too many requests for this action",
+            "code": 429,
+        },
+        headers={"Retry-After": "7"},
+    )
+
+    # When creating a completion, streamed or not
+    with pytest.raises(aai.LLMGatewayError) as exc_info:
+        result = aai.LLMGateway().chat.completions.create(
+            model="claude-sonnet-5",
+            messages=[{"role": "user", "content": "hi"}],
+            stream=stream,
+        )
+        list(result)
+
+    # Then the error says how many seconds to wait
+    error = exc_info.value
+    assert error.status_code == 429
+    assert error.request_id == "req-429"
+    assert error.retry_after == 7
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Retry-After": "0"}, 0),
+        ({}, None),
+        ({"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}, None),
+    ],
+)
+def test_retry_after_is_whole_seconds_or_none(httpx_mock: HTTPXMock, headers, expected):
+    # Given a refusal whose Retry-After is zero, missing or not a number
+    httpx_mock.add_response(
+        url=MODELS_URL,
+        method="GET",
+        status_code=503,
+        json={"message": "unavailable", "code": 503, "request_id": "req-503"},
+        headers=headers,
+    )
+
+    # When listing models
+    with pytest.raises(aai.LLMGatewayError) as exc_info:
+        aai.LLMGateway().models.list()
+
+    # Then zero is kept, and the original error is raised either way
+    error = exc_info.value
+    assert error.retry_after == expected
+    assert error.status_code == 503
+    assert str(error) == "unavailable"
+
+
 def test_list_models_raises_on_malformed_error_body(httpx_mock: HTTPXMock):
     # Given a mocked 500 response with a non-JSON body
     httpx_mock.add_response(

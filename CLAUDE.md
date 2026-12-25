@@ -611,7 +611,8 @@ for answer in result.answers:
 `probabilities[].value` is the choice value (str) for a choice question and the level index (int) for a score question.
 
 **Errors**: every failure raises `aai.LLMGatewayError` (an `aai.AssemblyAIError`) with
-`.status_code`, `.request_id`, and `.errors` (validation messages, when the server sent any).
+`.status_code`, `.request_id`, `.errors` (validation messages, when the server sent any), and
+`.retry_after` (seconds, from the `Retry-After` header that every 429 includes).
 A stream sends its request when iteration starts, so for a stream the iteration raises the
 error: before the first chunk if the request is refused, or after the chunks already received
 if the body is cut mid-stream (retry the request then).

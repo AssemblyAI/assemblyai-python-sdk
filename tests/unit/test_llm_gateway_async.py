@@ -135,6 +135,38 @@ async def test_error_handles_legacy_auth_error_envelope(httpx_mock: HTTPXMock):
     assert error.request_id == "req-abc-125"
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_rate_limit_surfaces_retry_after(httpx_mock: HTTPXMock, stream: bool):
+    # Given the documented 429 body with a Retry-After header
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=429,
+        json={
+            "request_id": "req-429",
+            "message": "too many requests for this action",
+            "code": 429,
+        },
+        headers={"Retry-After": "7"},
+    )
+
+    # When creating a completion, streamed or not
+    async with aai.AsyncLLMGateway() as gateway:
+        with pytest.raises(aai.LLMGatewayError) as exc_info:
+            result = await gateway.chat.completions.create(
+                model="claude-sonnet-5",
+                messages=[{"role": "user", "content": "hi"}],
+                stream=stream,
+            )
+            async for _ in result:
+                pass
+
+    # Then the error says how many seconds to wait
+    error = exc_info.value
+    assert error.status_code == 429
+    assert error.retry_after == 7
+
+
 _COMPLETION_RESPONSE = {
     "request_id": "req-completion-1",
     "choices": [
