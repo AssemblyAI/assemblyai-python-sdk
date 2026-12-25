@@ -1364,7 +1364,12 @@ class TranscriptionConfig:
             redact_pii_return_unredacted,
             redact_static_entities,
         )
-        self.set_speaker_diarization(speaker_labels, speakers_expected, speaker_options)
+        # enabling replaces both speaker settings, so pass on those of `raw_transcription_config`
+        self.set_speaker_diarization(
+            speaker_labels,
+            self.speakers_expected if speakers_expected is None else speakers_expected,
+            self.speaker_options if speaker_options is None else speaker_options,
+        )
         self.set_content_safety(content_safety, content_safety_confidence)
         self.iab_categories = iab_categories
         self.set_custom_spelling(custom_spelling, override=True)
@@ -1949,6 +1954,8 @@ class TranscriptionConfig:
             `enable`: Enable Speaker Diarization
             `speakers_expected`: The number of speakers in the audio file.
             `speaker_options`: Advanced options for controlling speaker diarization parameters.
+
+        Enabling replaces any previously set `speakers_expected` and `speaker_options`.
         """
 
         # If enable is explicitly False, clear all speaker settings
@@ -1956,12 +1963,12 @@ class TranscriptionConfig:
             self._raw_transcription_config.speaker_labels = None
             self._raw_transcription_config.speakers_expected = None
             self._raw_transcription_config.speaker_options = None
-        # If enable is True or None, set the values (allow setting speaker_options even when enable is None)
+        elif enable is True:
+            self._raw_transcription_config.speaker_options = speaker_options  # type: ignore[assignment]
+            self._raw_transcription_config.speakers_expected = speakers_expected
+            self._raw_transcription_config.speaker_labels = True
+        # If enable is None, only set the values that are provided and leave speaker_labels as it is
         else:
-            # Only set speaker_labels to True if enable is explicitly True
-            if enable is True:
-                self._raw_transcription_config.speaker_labels = True
-            # Always set these if provided, regardless of enable value
             if speakers_expected is not None:
                 self._raw_transcription_config.speakers_expected = speakers_expected
             if speaker_options is not None:
@@ -2208,6 +2215,8 @@ class TranscriptionConfig:
             on_low_language_confidence: Controls behavior when language confidence is below threshold. Either "error" (default) or "fallback".
             localization: Locale codes (e.g. ["en_au"]) to render detected English in a regional spelling variant. Supported values are "en_au" and "en_uk".
             on_no_speech_detected: Controls behavior when no speech is detected. Either "error" (default) or "fallback", which needs `fallback_language` to be a specific language code.
+
+        Enabling replaces any previously set threshold and options.
         """
 
         if not enable:
@@ -2237,6 +2246,8 @@ class TranscriptionConfig:
                     on_no_speech_detected=on_no_speech_detected,
                 )
             )
+        else:
+            self._raw_transcription_config.language_detection_options = None
 
         return self
 

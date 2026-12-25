@@ -90,6 +90,64 @@ def test_set_speaker_diarization_disable_clears_speaker_options():
     assert config.speaker_options is None
 
 
+@pytest.mark.parametrize(
+    "first, second, expected",
+    [
+        (
+            {"speakers_expected": 2},
+            {"speaker_options": aai.SpeakerOptions(min_speakers_expected=3)},
+            {"speaker_options": {"min_speakers_expected": 3}},
+        ),
+        (
+            {"speaker_options": aai.SpeakerOptions(min_speakers_expected=3)},
+            {"speakers_expected": 2},
+            {"speakers_expected": 2},
+        ),
+        ({"speakers_expected": 2}, {}, {}),
+        ({"speaker_options": {"min_speakers_expected": 3}}, {}, {}),
+    ],
+    ids=["count-to-range", "range-to-count", "count-to-plain", "range-to-plain"],
+)
+def test_set_speaker_diarization_again_replaces_the_previous_options(
+    first, second, expected
+):
+    """Test that enabling diarization again drops the options of the previous call."""
+    config = aai.TranscriptionConfig().set_speaker_diarization(**first)
+
+    config.set_speaker_diarization(**second)
+
+    assert config.raw.dict(exclude_none=True) == {"speaker_labels": True, **expected}
+
+
+def test_set_speaker_diarization_with_invalid_options_keeps_the_previous_ones():
+    """Test that a rejected call does not clear the options that were set before."""
+    config = aai.TranscriptionConfig().set_speaker_diarization(speakers_expected=2)
+
+    with pytest.raises(ValueError):
+        config.set_speaker_diarization(
+            speaker_options={"min_speakers_expected": 5, "max_speakers_expected": 2}
+        )
+
+    assert config.raw.dict(exclude_none=True) == {
+        "speaker_labels": True,
+        "speakers_expected": 2,
+    }
+
+
+@pytest.mark.parametrize("speaker_labels", [None, True])
+def test_constructor_keeps_the_speaker_settings_of_a_raw_config(speaker_labels):
+    """Test that `speaker_labels` alone does not clear the raw config's speaker count."""
+    config = aai.TranscriptionConfig(
+        raw_transcription_config=aai.RawTranscriptionConfig(
+            speaker_labels=True, speakers_expected=2
+        ),
+        speaker_labels=speaker_labels,
+    )
+
+    assert config.speaker_labels is True
+    assert config.speakers_expected == 2
+
+
 def test_speaker_options_in_raw_config():
     """Test that speaker_options is properly set in the raw config."""
     speaker_options = aai.SpeakerOptions(
