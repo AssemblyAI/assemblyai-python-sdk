@@ -135,6 +135,20 @@ def test_set_language_detection_disable():
     assert config.language_detection_options is None
 
 
+def test_set_language_detection_again_without_options_removes_the_previous_ones():
+    """Test that enabling language detection again drops the options of the previous call."""
+    config = aai.TranscriptionConfig().set_language_detection(
+        expected_languages=["en", "es"], fallback_language="en"
+    )
+
+    config.set_language_detection(confidence_threshold=0.5)
+
+    assert config.raw.dict(exclude_none=True) == {
+        "language_detection": True,
+        "language_confidence_threshold": 0.5,
+    }
+
+
 def test_language_detection_options_with_on_low_language_confidence():
     """Test that LanguageDetectionOptions accepts on_low_language_confidence parameter."""
     options = aai.LanguageDetectionOptions(
