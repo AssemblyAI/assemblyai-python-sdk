@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import os
 from typing import BinaryIO, List, Optional, Set, Tuple, Union
 
@@ -406,6 +407,9 @@ class Transcriber(_BaseTranscriber):
         """
         check_config(type(self).__name__, config)
 
+        # The job may wait for a worker: keep the config as it is now.
+        config = copy.deepcopy(self._impl._resolve_config(config))
+
         return self._executor.submit(
             self._impl.transcribe,
             data=data,
@@ -458,6 +462,9 @@ class Transcriber(_BaseTranscriber):
             TypeError: if `config` is not a `TranscriptionConfig`.
         """
         check_config(type(self).__name__, config)
+
+        # The job may wait for a worker: keep the config as it is now.
+        config = copy.deepcopy(self._impl._resolve_config(config))
 
         return self._executor.submit(
             self._impl.transcribe_group,

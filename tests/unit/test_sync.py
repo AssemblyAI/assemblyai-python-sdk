@@ -1,4 +1,5 @@
 import tempfile
+import threading
 
 import httpx
 import pytest
@@ -217,6 +218,32 @@ def test_language_codes_rejects_bare_string():
     # accepts a list of codes
     with pytest.raises(Exception):
         aai.SyncTranscriptionConfig(language_codes="es")
+
+
+@pytest.mark.parametrize("as_default", [True, False])
+def test_queued_transcribe_async_keeps_its_config(
+    httpx_mock: HTTPXMock, as_default: bool
+):
+    # Given a queued job, submitted while the only worker is busy
+    _mock_ok(httpx_mock)
+    config = aai.SyncTranscriptionConfig(prompt="first")
+    transcriber = aai.SyncTranscriber(config=config, max_workers=1)
+    release = threading.Event()
+    transcriber._executor.submit(release.wait, 10)
+    future = transcriber.transcribe_async(b"RIFFx", None if as_default else config)
+
+    # When the config changes before the job runs
+    if as_default:
+        transcriber.config = aai.SyncTranscriptionConfig(prompt="second")
+    else:
+        config.prompt = "second"
+    release.set()
+    future.result(timeout=10)
+
+    # Then the job is sent with the config it was submitted with
+    body = httpx_mock.get_requests()[0].read()
+    assert b'"first"' in body
+    assert b'"second"' not in body
 
 
 def test_default_config_omits_language_code(httpx_mock: HTTPXMock):

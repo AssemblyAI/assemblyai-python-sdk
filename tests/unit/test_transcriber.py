@@ -1,6 +1,8 @@
 import copy
 import json
 import os
+import threading
+from typing import Any, Dict, List
 from unittest.mock import mock_open, patch
 from urllib.parse import urlencode
 
@@ -945,3 +947,73 @@ def test_list_transcripts_query_string(httpx_mock: HTTPXMock):
 
     assert "status=completed" in query
     assert "model_config" not in query
+
+
+def _transcriber_with_busy_worker(sent: List[Dict[str, Any]]):
+    """
+    A one-worker `Transcriber` whose worker is busy until the returned event is
+    set, so what a test submits stays queued. Request bodies land in `sent`.
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            sent.append(json.loads(request.read()))
+
+        return httpx.Response(
+            200,
+            json={"id": "t", "status": "completed", "audio_url": "https://e.org/a"},
+        )
+
+    client = aai.Client(settings=aai.settings)
+    client._http_client = httpx.Client(
+        base_url=aai.settings.base_url, transport=httpx.MockTransport(respond)
+    )
+    transcriber = aai.Transcriber(client=client, max_workers=1)
+    release = threading.Event()
+    transcriber._executor.submit(release.wait, 10)
+
+    return transcriber, release
+
+
+@pytest.mark.parametrize(
+    "method, data",
+    [
+        ("transcribe_async", "https://e.org/a"),
+        ("transcribe_group_async", ["https://e.org/a"]),
+    ],
+)
+def test_queued_job_keeps_the_default_config_it_was_submitted_with(method, data):
+    sent: List[Dict[str, Any]] = []
+    transcriber, release = _transcriber_with_busy_worker(sent)
+    transcriber.config = aai.TranscriptionConfig(language_code="de")
+
+    future = getattr(transcriber, method)(data)
+    transcriber.config = aai.TranscriptionConfig(language_code="fr")
+    release.set()
+    future.result(timeout=10)
+
+    assert [body["language_code"] for body in sent] == ["de"]
+
+
+@pytest.mark.parametrize(
+    "method, data",
+    [
+        ("transcribe_async", "https://e.org/a"),
+        ("transcribe_group_async", ["https://e.org/a"]),
+    ],
+)
+def test_queued_job_ignores_later_changes_to_its_config(method, data):
+    sent: List[Dict[str, Any]] = []
+    transcriber, release = _transcriber_with_busy_worker(sent)
+    config = aai.TranscriptionConfig(
+        language_code="de", speaker_options=aai.SpeakerOptions(max_speakers_expected=2)
+    )
+
+    future = getattr(transcriber, method)(data, config)
+    config.language_code = "fr"
+    config.speaker_options.max_speakers_expected = 5
+    release.set()
+    future.result(timeout=10)
+
+    assert [body["language_code"] for body in sent] == ["de"]
+    assert sent[0]["speaker_options"] == {"max_speakers_expected": 2}
