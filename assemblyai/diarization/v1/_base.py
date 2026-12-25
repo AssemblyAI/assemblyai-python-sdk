@@ -110,18 +110,19 @@ def resolve_request(
         )
     # Build the transcript part first, so a bad transcript fails before the read.
     transcript_json = _transcript_json(transcript)
-    data, filename, inferred = _audio._resolve_audio(
+    data, filename, resolved_content_type = _audio._resolve_audio(
         audio,
         sample_rate=config.sample_rate,
         channels=config.channels,
         owner=owner,
         config_name="DiarizationConfig",
         content_types=_CONTENT_TYPES,
+        content_type=content_type,
     )
     return (
         data,
         filename,
-        content_type or inferred,
+        resolved_content_type,
         transcript_json,
         _audio._config_to_json(config),
     )

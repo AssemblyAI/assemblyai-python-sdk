@@ -7,6 +7,7 @@ Every call posts one buffered multipart body (`config`, `transcript`,
 import email
 import io
 import json
+import wave
 from typing import Any, Dict, List
 
 import httpx
@@ -297,6 +298,35 @@ def test_diarize_content_type_override_wins(httpx_mock: HTTPXMock):
     aai.Diarizer().diarize(io.BytesIO(b"OggS"), content_type="audio/ogg")
 
     assert _sent(httpx_mock)["audio"].get_content_type() == "audio/ogg"
+
+
+@pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
+@pytest.mark.parametrize(
+    ("suffix", "use_file_object"), [(".raw", False), (".pcm", True)]
+)
+def test_diarize_content_type_override_takes_precedence_over_pcm_suffix(
+    httpx_mock: HTTPXMock, tmp_path, suffix, use_file_object
+):
+    _mock_ok(httpx_mock, _SEGMENTS_ONLY)
+    path = tmp_path / f"recording{suffix}"
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(b"\x00\x00" * 4)
+
+    diarizer = aai.Diarizer()
+    if use_file_object:
+        with open(path, "rb") as source:
+            diarizer.diarize(source, content_type="audio/wav")
+    else:
+        diarizer.diarize(path, content_type="audio/wav")
+
+    parts = _sent(httpx_mock)
+    assert set(parts) == {"audio"}
+    assert parts["audio"].get_content_type() == "audio/wav"
+    assert parts["audio"].get_filename() == path.name
+    assert parts["audio"].get_payload(decode=True) == path.read_bytes()
 
 
 def test_diarize_rejects_a_url():
