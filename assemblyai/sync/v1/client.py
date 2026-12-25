@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import os
 import queue
 import threading
@@ -301,6 +302,9 @@ class SyncTranscriber:
             TypeError: if `config` is not a `SyncTranscriptionConfig`.
         """
         check_config(type(self).__name__, config)
+
+        # The job may wait for a worker: keep the config as it is now.
+        config = copy.deepcopy(config or self._impl.config)
 
         return self._executor.submit(
             self._impl.transcribe,
