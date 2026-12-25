@@ -4,7 +4,7 @@ import threading
 import time
 from types import SimpleNamespace
 from typing import Optional
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from pytest_httpx import HTTPXMock
@@ -36,6 +36,7 @@ from assemblyai.streaming.v3.models import (
     ErrorEvent,
     HeartbeatEvent,
     KeepAlive,
+    LLMGatewayConfig,
     SilenceEvent,
     TerminateSession,
     TerminationEvent,
@@ -3325,6 +3326,66 @@ def test_streaming_parameters_known_fields_do_not_warn(caplog):
 
     # Then: nothing is logged
     assert caplog.records == []
+
+
+def _llm_gateway_on_the_wire(llm_gateway):
+    params = StreamingParameters(sample_rate=16000, llm_gateway=llm_gateway)
+    query = parse_qs(urlsplit(_build_uri("api.example.com", params)).query)
+    return json.loads(query["llm_gateway"][0])
+
+
+_LLM_GATEWAY_BASE = {
+    "model": "claude-sonnet-4-6",
+    "messages": [{"role": "user", "content": "Book it: {{turn}}"}],
+    "max_tokens": 400,
+}
+
+
+def test_llm_gateway_config_sends_only_set_fields():
+    assert _llm_gateway_on_the_wire(_LLM_GATEWAY_BASE) == _LLM_GATEWAY_BASE
+
+
+@pytest.mark.parametrize(
+    "as_config",
+    [dict, lambda config: LLMGatewayConfig(**config)],
+    ids=["dict", "model"],
+)
+def test_llm_gateway_config_sends_tool_fields(as_config):
+    # Given: every llm_gateway field the streaming API reference lists. The tool
+    # schema holds a null, which must survive the dump.
+    config = {
+        **_LLM_GATEWAY_BASE,
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "book",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"date": {"type": "string", "default": None}},
+                    },
+                },
+            }
+        ],
+        "tool_choice": {"type": "function", "function": {"name": "book"}},
+        "post_processing_steps": [{"type": "json-repair"}],
+    }
+
+    # When/Then: the connection URI carries it unchanged
+    assert _llm_gateway_on_the_wire(as_config(config)) == config
+
+
+def test_llm_gateway_config_sends_fields_the_sdk_does_not_model():
+    # Given: chat completions fields without an attribute of their own
+    config = {
+        **_LLM_GATEWAY_BASE,
+        "messages": [{"role": "user", "content": "{{turn}}", "name": "caller"}],
+        "temperature": 0,
+        "response_format": {"type": "json_schema", "json_schema": {"name": "x"}},
+    }
+
+    # When/Then: they are sent, not dropped
+    assert _llm_gateway_on_the_wire(config) == config
 
 
 def test_set_params_sends_max_turn_duration(mocker: MockFixture):

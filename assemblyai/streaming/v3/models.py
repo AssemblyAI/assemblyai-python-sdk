@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime
 from enum import Enum
-from typing import Any, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 try:
     # pydantic v2 import
@@ -17,15 +17,30 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 
-class LLMGatewayMessage(BaseModel):
+class _LLMGatewayRequestModel(BaseModel):
+    """Sends fields the SDK does not model, since `llm_gateway` follows the
+    LLM Gateway chat completions request."""
+
+    if pydantic_v2:
+        model_config = ConfigDict(extra="allow")
+    else:
+
+        class Config:
+            extra = "allow"
+
+
+class LLMGatewayMessage(_LLMGatewayRequestModel):
     role: str
     content: str
 
 
-class LLMGatewayConfig(BaseModel):
+class LLMGatewayConfig(_LLMGatewayRequestModel):
     model: str
     messages: List["LLMGatewayMessage"]
     max_tokens: int
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[Union[str, Dict[str, Any]]] = None
+    post_processing_steps: Optional[List[Dict[str, Any]]] = None
 
 
 class Word(BaseModel):
