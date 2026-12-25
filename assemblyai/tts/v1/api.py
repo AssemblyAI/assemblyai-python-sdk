@@ -180,6 +180,7 @@ class TTSStream:
         self._response: Optional[httpx.Response] = None
         self._info: Optional[TTSResponseInfo] = None
         self._chunks: Optional[Iterator[bytes]] = None
+        self._closed = False
 
     @property
     def info(self) -> TTSResponseInfo:
@@ -190,6 +191,8 @@ class TTSStream:
         return self._info
 
     def _open(self) -> httpx.Response:
+        if self._closed:
+            raise httpx.StreamClosed()
         if self._response is not None:
             return self._response
 
@@ -199,6 +202,9 @@ class TTSStream:
             "POST", self._url, json=self._body, timeout=self._timeout
         )
         response = cm.__enter__()
+        if self._closed:
+            cm.__exit__(None, None, None)
+            raise httpx.StreamClosed()
         if response.status_code != httpx.codes.OK:
             try:
                 response.read()
@@ -252,6 +258,7 @@ class TTSStream:
     def close(self) -> None:
         """Releases the connection. Audio not yet read is discarded."""
 
+        self._closed = True
         cm, self._cm = self._cm, None
         if cm is not None:
             cm.__exit__(None, None, None)

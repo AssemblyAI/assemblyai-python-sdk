@@ -171,6 +171,44 @@ async def test_leaving_the_async_with_block_early_releases_the_connection():
         assert body.closed
 
 
+async def test_close_before_first_read_never_sends_speech_request():
+    def reject_request(request):
+        pytest.fail("a closed stream sent a speech request")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reject_request)) as http:
+        speech = async_api.stream_speech(
+            http, base_url="https://tts.test", body={"text": "Hi."}, timeout=5.0
+        )
+        await speech.aclose()
+        await speech.aclose()
+        with pytest.raises(httpx.StreamClosed):
+            await speech.aread()
+
+
+async def test_close_during_first_read_releases_the_late_response():
+    requested = asyncio.Event()
+    respond = asyncio.Event()
+    body = _RecordingStream()
+
+    async def handler(request):
+        requested.set()
+        await respond.wait()
+        return httpx.Response(200, headers=_OK_HEADERS, stream=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        speech = async_api.stream_speech(
+            http, base_url="https://tts.test", body={"text": "Hi."}, timeout=5.0
+        )
+        reading = asyncio.create_task(speech.aread())
+        await requested.wait()
+        await speech.aclose()
+        respond.set()
+        with pytest.raises(httpx.StreamClosed):
+            await reading
+
+    assert body.closed
+
+
 class _JsonBody(httpx.AsyncByteStream):
     closed = False
 

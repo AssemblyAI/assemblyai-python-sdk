@@ -44,6 +44,7 @@ class AsyncTTSStream:
         self._response: Optional[httpx.Response] = None
         self._info: Optional[TTSResponseInfo] = None
         self._chunks: Optional[AsyncIterator[bytes]] = None
+        self._closed = False
 
     @property
     def info(self) -> TTSResponseInfo:
@@ -54,6 +55,8 @@ class AsyncTTSStream:
         return self._info
 
     async def _open(self) -> httpx.Response:
+        if self._closed:
+            raise httpx.StreamClosed()
         if self._response is not None:
             return self._response
 
@@ -61,6 +64,9 @@ class AsyncTTSStream:
             "POST", self._url, json=self._body, timeout=self._timeout
         )
         response = await cm.__aenter__()
+        if self._closed:
+            await cm.__aexit__(None, None, None)
+            raise httpx.StreamClosed()
         if response.status_code != httpx.codes.OK:
             try:
                 await response.aread()
@@ -117,6 +123,7 @@ class AsyncTTSStream:
     async def aclose(self) -> None:
         """Releases the connection. Audio not yet read is discarded."""
 
+        self._closed = True
         cm, self._cm = self._cm, None
         if cm is not None:
             await cm.__aexit__(None, None, None)
