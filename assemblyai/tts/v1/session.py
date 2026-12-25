@@ -266,10 +266,11 @@ class TTSSession:
         if self._ws is None:
             return None
         if not self._stopped.is_set():
+            raised = self._error_raised
             try:
                 self._send({"type": "Terminate"})
-            except Exception:  # already closed
-                pass
+            except Exception:  # already closed; the caller does not see this error
+                self._error_raised = raised
             self._stopped.wait(self._terminate_timeout)
         self.close()
         return self.termination

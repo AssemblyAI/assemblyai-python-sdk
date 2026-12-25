@@ -969,6 +969,23 @@ def test_a_send_error_a_handler_raised_still_surfaces_on_exit(server):
     assert exc_info.value.body["close_code"] == 1012
 
 
+@pytest.mark.parametrize(
+    "code, error",
+    [
+        pytest.param(3010, _INPUT_RATE_EXCEEDED, id="error-frame"),
+        pytest.param(1012, None, id="bare-close"),
+    ],
+)
+def test_a_failure_the_terminate_send_meets_is_raised_when_the_block_ends(
+    server, code, error
+):
+    with pytest.raises(aai.TTSError) as exc_info:
+        with aai.TTSSession() as session:
+            server.close_on_next_send(code, error)
+    assert exc_info.value is session.error
+    assert exc_info.value.body["close_code"] == code
+
+
 def test_speak_splits_long_text_across_generate_frames(server):
     with aai.TTSSession() as session:
         text = "a" * 2000 + "b" * 2000 + "c" * 1000
