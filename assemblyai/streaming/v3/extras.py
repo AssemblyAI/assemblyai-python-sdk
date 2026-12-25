@@ -508,8 +508,9 @@ class _ChannelMixer:
 
     def drain(self, force: bool = False) -> List[bytes]:
         """Mix buffered audio into mono PCM chunks, each clamped to
-        ``[_MIN_CHUNK_MS, _MAX_CHUNK_MS]`` (the ``_MIN_CHUNK_MS`` floor applies
-        only while not ``force``).
+        ``[_MIN_CHUNK_MS, _MAX_CHUNK_MS]``. Audio below the floor stays
+        buffered, or on ``force`` is padded with silence up to it: the server
+        closes the session with 3007 on a frame that is too short.
 
         Mixing gates on the shortest live buffer to keep channels time-aligned.
         A closed channel (``close_channel``) no longer gates it and is
@@ -531,8 +532,10 @@ class _ChannelMixer:
                 mix_len = min(live)
             if mix_len == 0:
                 break
-            if not force and mix_len < self._min_chunk_samples:
-                break
+            if mix_len < self._min_chunk_samples:
+                if not force:
+                    break
+                mix_len = self._min_chunk_samples
             if mix_len > self._max_chunk_samples:
                 mix_len = self._max_chunk_samples
             out = array("h", bytes(2 * mix_len))
@@ -542,7 +545,9 @@ class _ChannelMixer:
                     total += b[i] if i < len(b) else 0  # pad past buffer end
                 avg = round(total / divisor)
                 out[i] = -32768 if avg < -32768 else (32767 if avg > 32767 else avg)
-            for b in bufs:
+            for name, b in zip(self.channels, bufs):
+                # Silence sent for a channel still advances its VAD clock.
+                self._received[name] += max(0, mix_len - len(b))
                 del b[: min(mix_len, len(b))]
             out_chunks.append(_array_to_pcm16(out))
         return out_chunks

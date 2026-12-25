@@ -295,8 +295,30 @@ def test_mixer_min_chunk_floor_holds_small_buffers():
     mixer.ingest("mic", _pcm(1000, 100))  # < 50ms
     mixer.ingest("system", _pcm(2000, 100))
     assert mixer.drain() == []  # below the floor
-    # force=True bypasses the floor (final flush).
-    assert len(mixer.drain(force=True)) == 1
+    # force=True sends it anyway, padded with silence up to the floor.
+    (chunk,) = mixer.drain(force=True)
+    out = array("h")
+    out.frombytes(chunk)
+    assert list(out) == [1500] * 100 + [0] * 700
+    assert mixer.drain(force=True) == []  # nothing left, so nothing to pad
+
+
+def test_mixer_force_flush_keeps_vad_clock_on_the_sent_audio():
+    # Word timestamps count every sample sent, padding included. Audio fed after
+    # a mid-stream flush must be stamped on that same clock.
+    mixer = _mixer()
+    mixer.ingest("mic", _pcm(1000, 3360))  # 210ms, system has nothing yet
+    sent = sum(len(b) // 2 for b in mixer.drain(force=True))
+
+    frames = []
+    for channel in ("mic", "system"):
+        mixer.ingest(channel, _pcm(1000, 1600), on_vad=frames.append)
+    sent += sum(len(b) // 2 for b in mixer.drain())
+
+    sent_ms = sent / SAMPLE_RATE * 1000
+    for channel in ("mic", "system"):
+        last = [f.ts for f in frames if f.channel == channel][-1]
+        assert sent_ms - 20 < last <= sent_ms  # within one VAD frame
 
 
 def test_mixer_caps_chunks_at_max_duration():
@@ -425,6 +447,19 @@ def test_channel_streamer_sends_mixed_mono():
     assert all(s == 1500 for s in out)
 
 
+def test_channel_streamer_flush_pads_a_short_tail():
+    # The server closes the session with 3007 on a frame under 20ms.
+    client = _FakeSyncClient()
+    mixer = ChannelStreamer(client, ["mic", "system"], sample_rate=SAMPLE_RATE)
+    mixer.stream("mic", _pcm(1000, 16160))  # 1010ms
+    mixer.stream("system", _pcm(2000, 16160))
+    mixer.flush()
+    assert [len(b) // 2 for b in client.sent] == [3200] * 5 + [800]
+    out = array("h")
+    out.frombytes(b"".join(client.sent))
+    assert list(out) == [1500] * 16160 + [0] * 640
+
+
 def test_channel_streamer_enriches_turn_on_mixer_handler():
     client = _FakeSyncClient()
     mixer = ChannelStreamer(client, ["mic", "system"], sample_rate=SAMPLE_RATE)
@@ -500,6 +535,16 @@ async def test_async_channel_streamer_sends_mixed_mono():
     out = array("h")
     out.frombytes(b"".join(client.sent))
     assert all(s == 1500 for s in out)
+
+
+@pytest.mark.asyncio
+async def test_async_channel_streamer_flush_pads_a_short_tail():
+    client = _FakeAsyncClient()
+    mixer = AsyncChannelStreamer(client, ["mic", "system"], sample_rate=SAMPLE_RATE)
+    await mixer.stream("mic", _pcm(1000, 16160))  # 1010ms
+    await mixer.stream("system", _pcm(2000, 16160))
+    await mixer.flush()
+    assert [len(b) // 2 for b in client.sent] == [3200] * 5 + [800]
 
 
 @pytest.mark.parametrize("order", [("mic", "system"), ("system", "mic")])
