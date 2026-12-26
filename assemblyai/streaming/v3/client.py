@@ -134,6 +134,9 @@ class RealTimeTranscriber(_BaseStreamingClient):
         options = self._options
 
         for attempt in range(options.max_connection_retries + 1):
+            if self._stop_event.is_set():
+                logger.debug("Disconnected before the connection opened")
+                return
             try:
                 self._websocket = websocket_connect(
                     uri,
@@ -173,6 +176,12 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 self._report_connection_closed(exc)
                 return
 
+        # disconnect() may have run during the handshake, when there was no
+        # socket for it to close yet.
+        if self._stop_event.is_set():
+            self._close_websocket()
+            return
+
         try:
             self._write_thread.start()
             self._read_thread.start()
@@ -190,6 +199,9 @@ class RealTimeTranscriber(_BaseStreamingClient):
         seconds for the server's ``TerminationEvent`` (which reports total
         audio duration). Without ``terminate=True`` the WebSocket is closed
         without notifying the server.
+
+        Called while ``connect()`` is still running, it makes ``connect()``
+        return without leaving a session open.
         """
         # Enqueue Terminate even when stop is already set: `_write_message`
         # bypasses the stop gate for TerminateSession so the frame still

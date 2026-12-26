@@ -1,7 +1,7 @@
 import json
 import queue
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from types import SimpleNamespace
 
 import pytest
@@ -171,3 +171,81 @@ def test_thread_start_failure_closes_owned_socket(client, mocker, thread_name):
     with pytest.raises(RuntimeError, match="create a new instance"):
         client.connect(params())
     assert connect.call_count == 1
+
+
+@pytest.mark.parametrize("terminate", [False, True])
+def test_disconnect_during_handshake_ends_the_session(client, mocker, terminate):
+    # Given: a connect() held inside the handshake
+    entered = threading.Event()
+    release = threading.Event()
+    socket = Socket()
+
+    def handshake(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return socket
+
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect", side_effect=handshake
+    )
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        connecting = executor.submit(client.connect, params())
+        try:
+            assert entered.wait(2)
+            # When: another thread disconnects, then the handshake completes
+            disconnecting = executor.submit(client.disconnect, terminate=terminate)
+            wait([disconnecting], timeout=0.2)
+        finally:
+            release.set()
+        wait([connecting, disconnecting], timeout=3)
+
+    # Then: the session that opened after disconnect() is ended, by closing the
+    # socket or by the queued Terminate (the server then closes)
+    terminated = any("Terminate" in str(message) for message in socket.sent)
+    assert socket.closed or terminated
+
+
+def test_disconnect_during_handshake_stops_the_retries(client, mocker):
+    # Given: a first attempt that is still running when disconnect() is called
+    client._options.max_connection_retries = 1
+    entered = threading.Event()
+    release = threading.Event()
+    socket = Socket()
+
+    def handshake(*args, **kwargs):
+        if entered.is_set():
+            return socket
+        entered.set()
+        assert release.wait(2)
+        raise TimeoutError("offline timeout")
+
+    connect = mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect", side_effect=handshake
+    )
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        connecting = executor.submit(client.connect, params())
+        try:
+            assert entered.wait(2)
+            # When: another thread disconnects, then the attempt fails
+            disconnecting = executor.submit(client.disconnect)
+            wait([disconnecting], timeout=0.2)
+        finally:
+            release.set()
+        wait([connecting, disconnecting], timeout=3)
+
+    # Then: no new session is opened after the disconnect
+    assert connect.call_count == 1
+
+
+def test_connect_after_disconnect_does_not_open_a_session(client, mocker):
+    # Given: a client that was disconnected before it connected
+    connect = mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect", return_value=Socket()
+    )
+    client.disconnect()
+
+    # When: it connects
+    client.connect(params())
+
+    # Then: no session is opened
+    assert connect.call_count == 0
