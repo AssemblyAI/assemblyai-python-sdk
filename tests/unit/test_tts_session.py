@@ -318,6 +318,22 @@ def test_cancel_ends_the_iteration_before_the_server_answers(server):
         assert _drain(stream) == []
 
 
+def test_no_audio_of_a_cancelled_request_reaches_the_handler(server):
+    server.answer_flush = False
+    played: "queue.Queue[bytes]" = queue.Queue()
+    with aai.TTSSession() as session:
+        session.on(aai.TTSEvents.Audio, lambda event: played.put(event.audio))
+        session.flush()
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        assert played.get(timeout=5) == b"\x00"
+        session.cancel()
+        # audio that was in transit when the user interrupted
+        server.push({"type": "Audio", "audio": "AQ==", "flush_id": 0})
+        # the cancel took id 1, so this is the next request's
+        server.push({"type": "Audio", "audio": "Ag==", "flush_id": 2})
+        assert played.get(timeout=5) == b"\x02"
+
+
 def test_audio_for_an_unflushed_id_raises(server):
     with aai.TTSSession() as session:
         with pytest.raises(ValueError, match="not been flushed"):

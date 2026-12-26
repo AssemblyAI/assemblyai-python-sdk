@@ -425,6 +425,22 @@ async def test_a_send_error_caught_inside_async_with_is_not_raised_twice(
     assert seen[0] is session.error
 
 
+async def test_no_audio_of_a_cancelled_request_reaches_the_handler(server):
+    server.answer_flush = False
+    played: "asyncio.Queue[bytes]" = asyncio.Queue()
+    async with aai.AsyncTTSSession() as session:
+        session.on(aai.TTSEvents.Audio, lambda event: played.put_nowait(event.audio))
+        await session.flush()
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        assert await asyncio.wait_for(played.get(), 5) == b"\x00"
+        await session.cancel()
+        # audio that was in transit when the user interrupted
+        server.push({"type": "Audio", "audio": "AQ==", "flush_id": 0})
+        # the cancel took id 1, so this is the next request's
+        server.push({"type": "Audio", "audio": "Ag==", "flush_id": 2})
+        assert await asyncio.wait_for(played.get(), 5) == b"\x02"
+
+
 async def test_a_cancel_drops_every_pipelined_request(server):
     server.answer_flush = False
     async with aai.AsyncTTSSession() as session:
