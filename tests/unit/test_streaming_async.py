@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import sys
 from urllib.parse import urlencode
 
 import pytest
@@ -1741,6 +1742,115 @@ async def test_disconnect_during_slow_handler_tears_down(mocker: MockFixture):
     await asyncio.wait_for(client.disconnect(), timeout=2.0)
 
     assert client._read_task.done()
+
+
+_needs_task_cancelling = pytest.mark.skipif(
+    sys.version_info < (3, 11), reason="Task.cancelling() is new in Python 3.11"
+)
+
+
+@_needs_task_cancelling
+async def test_handler_awaiting_a_task_it_cancelled_keeps_the_session_reading(
+    mocker: MockFixture, caplog: pytest.LogCaptureFixture
+):
+    """A barge-in handler cancels the reply being spoken and awaits it, which
+    raises ``CancelledError`` out of the handler. Like any other handler
+    exception it is logged, and the next Turn is still delivered."""
+    caplog.set_level(logging.ERROR)
+    fake_ws = _FakeAsyncWebSocket()
+    _patch_connect(mocker, fake_ws)
+
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    reply = asyncio.create_task(asyncio.sleep(60))
+    turns = []
+    last_turn = asyncio.Event()
+
+    async def on_turn(_client, event):
+        turns.append(event.transcript)
+        if event.turn_order == 0:
+            reply.cancel()
+            await reply
+        last_turn.set()
+
+    client.on(StreamingEvents.Turn, on_turn)
+    await client.connect(_default_params())
+    fake_ws.push_message(_turn_json(0, "stop"))
+    fake_ws.push_message(_turn_json(1, "book a table"))
+
+    try:
+        await asyncio.wait_for(last_turn.wait(), timeout=1.0)
+    except asyncio.TimeoutError:
+        pass
+
+    assert turns == ["stop", "book a table"]
+    assert not client._read_task.done()
+    assert "on_turn handler raised" in caplog.text
+
+    await client.disconnect()
+
+
+@_needs_task_cancelling
+async def test_error_handler_awaiting_a_cancelled_task_still_closes_the_socket(
+    mocker: MockFixture,
+):
+    fake_ws = _FakeAsyncWebSocket()
+    _patch_connect(mocker, fake_ws)
+
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    reply = asyncio.create_task(asyncio.sleep(60))
+    codes = []
+
+    async def on_error(_client, _error):
+        reply.cancel()
+        await reply
+
+    client.on(StreamingEvents.Error, on_error)
+    client.on(StreamingEvents.Error, lambda _client, error: codes.append(error.code))
+    await client.connect(_default_params())
+    fake_ws.push_message(
+        json.dumps({"type": "Error", "error": "boom", "error_code": 3005})
+    )
+
+    await _wait_for_tasks(client)
+
+    assert codes == [3005]
+    assert fake_ws.close_call_count == 1
+
+    await client.disconnect()
+
+
+async def test_cancelling_the_read_task_during_a_handler_still_ends_it(
+    mocker: MockFixture,
+):
+    """``asyncio.run()`` cancels every task on exit and waits for them, so a
+    cancel aimed at the read task must not be swallowed with the handler's."""
+    fake_ws = _FakeAsyncWebSocket()
+    _patch_connect(mocker, fake_ws)
+
+    client = AsyncStreamingClient(
+        StreamingClientOptions(api_key="test", api_host="api.example.com")
+    )
+    handler_started = asyncio.Event()
+
+    async def slow_handler(_client, _event):
+        handler_started.set()
+        await asyncio.sleep(60)
+
+    client.on(StreamingEvents.Turn, slow_handler)
+    await client.connect(_default_params())
+    fake_ws.push_message(_turn_json(0, "hello"))
+    await asyncio.wait_for(handler_started.wait(), timeout=1.0)
+
+    client._read_task.cancel()
+    await asyncio.wait({client._read_task}, timeout=1.0)
+
+    assert client._read_task.cancelled()
+
+    await client.disconnect()
 
 
 async def test_write_side_close_is_dispatched_when_read_short_circuits_on_stop(

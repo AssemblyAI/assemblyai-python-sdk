@@ -96,6 +96,17 @@ def websocket_connect_async(
     )
 
 
+def _cancel_requested() -> bool:
+    """Whether the current task itself is being cancelled, by ``disconnect()``
+    or by the event loop shutting down.
+
+    ``Task.cancelling`` is new in Python 3.11. Without it the two cases cannot
+    be told apart, so every ``CancelledError`` counts as a request.
+    """
+    cancelling = getattr(asyncio.current_task(), "cancelling", None)
+    return cancelling is None or cancelling() > 0
+
+
 class AsyncRealTimeTranscriber(_BaseStreamingClient):
     """Asyncio-native counterpart to ``RealTimeTranscriber``.
 
@@ -553,6 +564,12 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
             result = handler(self, payload)
             if inspect.isawaitable(result):
                 await result
+        except asyncio.CancelledError:
+            # Not an ``Exception``: a handler that awaits a task it cancelled
+            # raises this too, and must not end the read loop.
+            if _cancel_requested():
+                raise
+            logger.exception("on_%s handler raised", event_type.name.lower())
         except Exception:
             logger.exception("on_%s handler raised", event_type.name.lower())
 
