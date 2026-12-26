@@ -207,10 +207,11 @@ class AsyncTTSSession:
             return None
         try:
             if not self._stopped.is_set():
+                raised = self._error_raised
                 try:
                     await self._send({"type": "Terminate"})
-                except Exception:
-                    pass
+                except Exception:  # the caller does not see this error
+                    self._error_raised = raised
                 try:
                     await asyncio.wait_for(
                         self._stopped.wait(), timeout=self._terminate_timeout

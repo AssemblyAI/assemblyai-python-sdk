@@ -683,6 +683,23 @@ async def test_a_failure_nobody_read_is_raised_when_the_block_ends(server):
     assert exc_info.value.error_code == "input_rate_exceeded"
 
 
+@pytest.mark.parametrize(
+    "code, error",
+    [
+        pytest.param(3010, _INPUT_RATE_EXCEEDED, id="error-frame"),
+        pytest.param(1012, None, id="bare-close"),
+    ],
+)
+async def test_a_failure_the_terminate_send_meets_is_raised_when_the_block_ends(
+    server, code, error
+):
+    with pytest.raises(aai.TTSError) as exc_info:
+        async with aai.AsyncTTSSession() as session:
+            server.close_on_next_send(code, error)
+    assert exc_info.value is session.error
+    assert exc_info.value.body["close_code"] == code
+
+
 async def test_speak_splits_long_text_across_generate_frames(server):
     async with aai.AsyncTTSSession() as session:
         text = "a" * 2000 + "b" * 500
