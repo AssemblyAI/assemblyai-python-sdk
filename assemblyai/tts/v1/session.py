@@ -585,6 +585,8 @@ class TTSSession:
             self.begin = event
             self._begun.set()
         elif kind == "Audio":
+            if event.flush_id <= self._cancelled_before:
+                return  # in transit when `cancel()` was called
             if TTSEvents.Audio.value not in self._handlers:
                 self._put(("audio", event.flush_id, event.audio))
         elif kind == "FlushDone":
