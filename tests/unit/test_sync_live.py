@@ -18,7 +18,7 @@ import pytest
 from pytest_httpx import HTTPXMock
 
 import assemblyai as aai
-from assemblyai._multipart import _STREAM_READ_SIZE
+from assemblyai._multipart import _STREAM_READ_SIZE, aiter_chunks
 from assemblyai.sync.v1 import api, async_api
 from assemblyai.sync.v1 import client as sync_client
 
@@ -467,6 +467,62 @@ async def test_async_transcribe_live_parses_response(httpx_mock: HTTPXMock):
     # Then the response is parsed like its sync twin's
     assert result.text == "hello world"
     assert str(httpx_mock.get_requests()[0].url) == STREAM_URL
+
+
+@pytest.mark.asyncio
+async def test_async_transcribe_live_uploads_silence_from_a_stream_reader(monkeypatch):
+    # Given 5 s of digital silence on an asyncio subprocess pipe: no newline
+    # byte anywhere, and more than the reader's 64 KiB line limit
+    async def drain(chunks):
+        return [chunk async for chunk in aiter_chunks(chunks)]
+
+    seen = _fake_live(monkeypatch, async_api, drain)
+    silence = bytes(16000 * 2 * 5)
+    reader = asyncio.StreamReader()
+    reader.feed_data(silence)
+    reader.feed_eof()
+
+    # When it is transcribed live
+    async with aai.AsyncSyncTranscriber() as transcriber:
+        await transcriber.transcribe_live(
+            reader, aai.SyncTranscriptionConfig(sample_rate=16000, channels=1)
+        )
+
+    # Then every byte is uploaded, in bounded pieces
+    assert b"".join(seen["chunks"]) == silence
+    assert max(map(len, seen["chunks"])) == _STREAM_READ_SIZE
+
+
+@pytest.mark.asyncio
+async def test_aiter_chunks_forwards_stream_reader_audio_as_it_arrives():
+    # Given a reader holding audio with no newline byte, still open
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"\x01\x00" * 800)
+    chunks = aiter_chunks(reader)
+
+    # When the first piece is requested, then it does not wait for a newline
+    first = await asyncio.wait_for(chunks.__anext__(), timeout=2)
+    assert first == b"\x01\x00" * 800
+
+    # And newline bytes in later audio do not split it
+    reader.feed_data(b"\x0a\x00" * 800)
+    reader.feed_eof()
+    assert [chunk async for chunk in chunks] == [b"\x0a\x00" * 800]
+
+
+@pytest.mark.asyncio
+async def test_aiter_chunks_iterates_an_async_iterable_that_has_a_read_method():
+    # Given a chunk producer whose `read()` takes no size
+    class Producer:
+        async def read(self) -> bytes:
+            raise AssertionError("read() must not be called")
+
+        async def __aiter__(self):
+            yield b"one"
+            yield b"two"
+
+    # When it is streamed, then its own chunks are used
+    assert [chunk async for chunk in aiter_chunks(Producer())] == [b"one", b"two"]
 
 
 @pytest.mark.asyncio

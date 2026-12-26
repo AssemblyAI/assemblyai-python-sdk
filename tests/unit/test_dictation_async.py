@@ -265,6 +265,25 @@ async def test_complete_audio_is_one_chunk(monkeypatch):
     assert call["config"] is None
 
 
+async def test_transcribe_live_uploads_silence_from_a_stream_reader(monkeypatch):
+    # Given 5 s of digital silence on an asyncio subprocess pipe: no newline
+    # byte anywhere, and more than the reader's 64 KiB line limit
+    seen = _capture(monkeypatch)
+    silence = bytes(16000 * 2 * 5)
+    reader = asyncio.StreamReader()
+    reader.feed_data(silence)
+    reader.feed_eof()
+
+    # When it is transcribed live
+    async with aai.AsyncDictationTranscriber() as transcriber:
+        await transcriber.transcribe_live(
+            reader, aai.DictationConfig(sample_rate=16000, channels=1)
+        )
+
+    # Then every byte is uploaded
+    assert b"".join(seen["calls"][0]["chunks"]) == silence
+
+
 async def test_transcribe_live_reads_a_path_off_the_loop(monkeypatch, tmp_path):
     # Given a local MP3 file
     seen = _capture(monkeypatch)
