@@ -1,6 +1,7 @@
 """Helpers shared by the sync and async Text-to-Speech sessions."""
 
 import asyncio
+import json
 import platform
 import ssl
 from collections import deque
@@ -12,6 +13,7 @@ from ..__version__ import __version__
 from ..types import Settings
 from .v1.api import _RETRYABLE_STATUSES
 from .v1.models import TTSConfig, TTSContainer, TTSEncoding, TTSError
+from .v1.ws_models import error_from_frame
 
 # The route of the WebSocket API, after the host and any path prefix of
 # `settings.tts_base_url`.
@@ -156,6 +158,18 @@ def handshake_error(exc: BaseException) -> TTSError:
     return TTSError(
         f"WebSocket handshake failed: {exc}", status_code=status, retryable=retryable
     )
+
+
+def failure_in(raw: Any) -> Optional[TTSError]:
+    """The `TTSError` of `raw`, a frame as it was received, if it is an `Error`."""
+
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("type") != "Error":
+        return None
+    return error_from_frame(data)
 
 
 def _user_agent() -> str:

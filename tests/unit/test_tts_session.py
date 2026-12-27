@@ -934,6 +934,54 @@ def test_the_socket_is_read_while_a_handler_plays(server):
     assert session.termination is not None
 
 
+def test_a_send_raises_the_apis_error_while_a_handler_still_plays(server):
+    server.answer_flush = False
+    playing, played = threading.Event(), threading.Event()
+    failures: List[aai.TTSError] = []
+
+    def play(event: aai.TTSAudioEvent) -> None:
+        playing.set()
+        played.wait(10)
+
+    with aai.TTSSession() as session:
+        session.on(aai.TTSEvents.Audio, play)
+        session.on(aai.TTSEvents.Error, failures.append)
+        session.flush()
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        assert playing.wait(5)
+        server.close_on_next_send(3010, _INPUT_RATE_EXCEEDED)
+        try:
+            with pytest.raises(aai.TTSError) as exc_info:
+                session.generate("Too much, too fast.")
+        finally:
+            played.set()
+    # leaving the block did not raise it again, and the handler got it once
+    assert exc_info.value.error_code == "input_rate_exceeded"
+    assert [error.error_code for error in failures] == ["input_rate_exceeded"]
+
+
+def test_a_failure_while_a_handler_still_plays_is_raised_when_the_block_ends(server):
+    server.answer_flush = False
+    playing = threading.Event()
+    heard: List[bytes] = []
+
+    def play(event: aai.TTSAudioEvent) -> None:
+        playing.set()
+        time.sleep(0.6)
+        heard.append(event.audio)
+
+    with pytest.raises(aai.TTSError) as exc_info:
+        with aai.TTSSession() as session:
+            session.on(aai.TTSEvents.Audio, play)
+            session.flush()
+            for _ in range(3):
+                server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+            assert playing.wait(5)
+            server.close_on_next_send(3010, _INPUT_RATE_EXCEEDED)  # the Terminate
+    assert exc_info.value.error_code == "input_rate_exceeded"
+    assert len(heard) == 3
+
+
 def test_close_inside_a_handler_takes_the_audio_on_its_way_off_the_socket(server):
     # websockets' close() waits for the API's close frame, which comes behind
     # the audio already on its way

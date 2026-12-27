@@ -291,6 +291,54 @@ async def test_the_socket_is_read_while_a_handler_plays(server):
     assert session.termination is not None
 
 
+async def test_a_send_raises_the_apis_error_while_a_handler_still_plays(server):
+    server.answer_flush = False
+    playing, played = asyncio.Event(), asyncio.Event()
+    failures: List[aai.TTSError] = []
+
+    async def play(event: aai.TTSAudioEvent) -> None:
+        playing.set()
+        await played.wait()
+
+    async with aai.AsyncTTSSession() as session:
+        session.on(aai.TTSEvents.Audio, play)
+        session.on(aai.TTSEvents.Error, failures.append)
+        await session.flush()
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        await asyncio.wait_for(playing.wait(), 5)
+        server.close_on_next_send(3010, _INPUT_RATE_EXCEEDED)
+        with pytest.raises(aai.TTSError) as exc_info:
+            await session.generate("Too much, too fast.")
+        played.set()
+    # leaving the block did not raise it again, and the handler got it once
+    assert exc_info.value.error_code == "input_rate_exceeded"
+    assert [error.error_code for error in failures] == ["input_rate_exceeded"]
+
+
+async def test_a_failure_while_a_handler_still_plays_is_raised_when_the_block_ends(
+    server,
+):
+    server.answer_flush = False
+    playing = asyncio.Event()
+    heard: List[bytes] = []
+
+    async def play(event: aai.TTSAudioEvent) -> None:
+        playing.set()
+        await asyncio.sleep(0.6)
+        heard.append(event.audio)
+
+    with pytest.raises(aai.TTSError) as exc_info:
+        async with aai.AsyncTTSSession() as session:
+            session.on(aai.TTSEvents.Audio, play)
+            await session.flush()
+            for _ in range(3):
+                server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+            await asyncio.wait_for(playing.wait(), 5)
+            server.close_on_next_send(3010, _INPUT_RATE_EXCEEDED)  # the Terminate
+    assert exc_info.value.error_code == "input_rate_exceeded"
+    assert len(heard) == 3
+
+
 async def test_close_inside_a_handler_takes_the_audio_on_its_way_off_the_socket(
     server,
 ):

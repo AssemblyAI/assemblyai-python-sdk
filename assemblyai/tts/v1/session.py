@@ -16,6 +16,7 @@ from .._base_ws import (
     build_uri,
     check_session_config,
     check_text_frame,
+    failure_in,
     handshake_error,
     max_generate_chars,
     resolve_settings,
@@ -186,6 +187,9 @@ class TTSSession:
         self.termination = None
         self.error = None
         self._error_raised = False
+        # The API's `Error`, known once the connection has ended, while the
+        # frames that came before it may still wait for a handler.
+        self._failure: Optional[TTSError] = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -547,7 +551,12 @@ class TTSSession:
             except ConnectionClosed as exc:
                 closed = exc
         # Outside the lock: a handler that sends must not block the reader.
-        raise self._closed_error(ws, closed) from closed
+        error = self._closed_error(ws, closed)
+        in_handler = threading.current_thread() is self._reader
+        if frame["type"] != "Terminate" and not in_handler:
+            # The app sees it here, so leaving the block does not raise it again.
+            self._error_raised = True
+        raise error from closed
 
     def _closed_error(self, ws: Any, exc: Exception) -> Exception:
         """
@@ -562,7 +571,7 @@ class TTSSession:
         code, reason = close_code_and_reason(exc)
         if self._ws is not ws or code == 1000:  # closed by close() or cleanly
             return RuntimeError("the session is not open")
-        return error_from_close(code, reason)
+        return self._failure or error_from_close(code, reason)
 
     def _read_loop(self) -> None:
         try:
@@ -587,10 +596,14 @@ class TTSSession:
         websockets' ping or to `close()`.
         """
 
+        raw: Any = None
         try:
             while True:
-                frames.put(ws.recv())
+                raw = ws.recv()
+                frames.put(raw)
         except Exception as exc:
+            if self._ws is ws:
+                self._failure = failure_in(raw)  # an `Error` is the last frame
             frames.put(exc)
 
     def _read_frames(self) -> None:

@@ -15,6 +15,7 @@ from .._base_ws import (
     build_uri,
     check_session_config,
     check_text_frame,
+    failure_in,
     handshake_error,
     max_generate_chars,
     resolve_settings,
@@ -170,6 +171,9 @@ class AsyncTTSSession:
         self.termination = None
         self.error = None
         self._error_raised = False
+        # The API's `Error`, known once the connection has ended, while the
+        # frames that came before it may still wait for a handler.
+        self._failure: Optional[TTSError] = None
 
         uri, headers = build_uri(
             self._settings.tts_base_url,
@@ -463,7 +467,12 @@ class AsyncTTSSession:
         try:
             await ws.send(json.dumps(frame))
         except ConnectionClosed as exc:
-            raise await self._closed_error(ws, exc) from exc
+            error = await self._closed_error(ws, exc)
+            in_handler = asyncio.current_task() is self._reader
+            if frame["type"] != "Terminate" and not in_handler:
+                # The app sees it here, so leaving the block does not raise it again.
+                self._error_raised = True
+            raise error from exc
 
     async def _closed_error(self, ws: Any, exc: Exception) -> Exception:
         """
@@ -481,7 +490,7 @@ class AsyncTTSSession:
         code, reason = close_code_and_reason(exc)
         if self._ws is not ws or code == 1000:  # closed by close() or cleanly
             return RuntimeError("the session is not open")
-        return error_from_close(code, reason)
+        return self._failure or error_from_close(code, reason)
 
     async def _read_loop(self) -> None:
         try:
@@ -499,10 +508,14 @@ class AsyncTTSSession:
         """Takes every frame off the socket as it arrives; see
         `TTSSession._receive`."""
 
+        raw: Any = None
         try:
             while True:
-                frames.put_nowait(await ws.recv())
+                raw = await ws.recv()
+                frames.put_nowait(raw)
         except Exception as exc:
+            if self._ws is ws:
+                self._failure = failure_in(raw)  # an `Error` is the last frame
             frames.put_nowait(exc)
 
     async def _read_frames(self) -> None:
