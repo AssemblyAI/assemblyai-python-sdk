@@ -32,6 +32,7 @@ from assemblyai import __version__
 
 from .models import (
     BeginEvent,
+    Encoding,
     ErrorEvent,
     EventMessage,
     HeartbeatEvent,
@@ -65,6 +66,9 @@ _LOST_AFTER_SEC = 20.0
 # half of the closing handshake.
 _CLOSE_WAIT_SEC = 2.0
 
+# Bytes per sample of the encodings whose size gives their duration.
+_SAMPLE_BYTES = {Encoding.pcm_s16le: 2, Encoding.pcm_mulaw: 1}
+
 
 _M = TypeVar("_M", bound=BaseModel)
 
@@ -76,6 +80,15 @@ def _connection_lost_error() -> RealTimeError:
             f"{_LOST_AFTER_SEC:.0f} seconds"
         ),
         code=1006,
+    )
+
+
+def _termination_missing_error(waited: float) -> RealTimeError:
+    return RealTimeError(
+        message=(
+            "The last turns may be missing: the session did not end within "
+            f"{waited:.1f} seconds of disconnect(terminate=True)"
+        ),
     )
 
 
@@ -329,6 +342,10 @@ class _BaseStreamingClient:
         # When the last ping was sent, and whether its answer has come.
         self._pinged_at = time.monotonic()
         self._pong_received: Callable[[], bool] = lambda: True
+        # ``None`` for an encoding whose size does not give its duration.
+        self._audio_bytes_per_sec: Optional[int] = None
+        # When a server that works in real time is through with what was sent.
+        self._server_done_at = 0.0
 
     def on(self, event: RealTimeEvents, handler: Callable) -> None:
         """Register a handler for a streaming event.
@@ -483,6 +500,29 @@ class _BaseStreamingClient:
         return (send_started_at is not None and send_started_at < lost_since) or (
             self._pinged_at < lost_since and not self._pong_received()
         )
+
+    def _set_audio_format(self, params: RealTimeParameters) -> None:
+        sample_bytes = _SAMPLE_BYTES.get(params.encoding or Encoding.pcm_s16le)
+        if sample_bytes and params.sample_rate:
+            self._audio_bytes_per_sec = sample_bytes * params.sample_rate
+
+    def _note_sent(self, data: Any) -> None:
+        """Move ``_server_done_at`` on by what the write loop has just sent."""
+        seconds = 0.0
+        if isinstance(data, bytes) and self._audio_bytes_per_sec:
+            seconds = len(data) / self._audio_bytes_per_sec
+        self._server_done_at = max(self._server_done_at, time.monotonic()) + seconds
+
+    def _termination_wait_left(self, asked_at: float) -> float:
+        """Seconds until ``disconnect(terminate=True)``, called at ``asked_at``,
+        stops waiting for the ``TerminationEvent``.
+
+        ``terminate_timeout`` starts when the server can be through with the
+        audio: it works off audio that was sent faster than real time at little
+        more than real time, and can be silent for several seconds meanwhile.
+        """
+        starts_at = max(asked_at, self._server_done_at)
+        return starts_at + self._options.terminate_timeout - time.monotonic()
 
     @staticmethod
     def _build_connection_closed_error(

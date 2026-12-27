@@ -53,6 +53,7 @@ from ._base import (
     _emit_param_warnings,
     _normalize_min_turn_silence,
     _resolve_options,
+    _termination_missing_error,
     _user_agent,
     _warn_connect_only_session_params,
 )
@@ -120,9 +121,9 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
       diverge from the sync client (which buffers pre-connect data) in a way
       that's easy to miss. After the connection has closed, the same calls are silent
       no-ops so cleanup paths don't need defensive try/except.
-    - ``disconnect(terminate=True)`` waits at most 2.0s for the write task to
-      drain the ``TerminateSession`` frame before forcing teardown. The sync
-      client joins indefinitely.
+    - ``disconnect(terminate=True)`` cancels a handler that is still awaiting
+      something when ``options.terminate_timeout`` is over. The sync client
+      waits for the handler to return.
     - Supports ``async with``: ``disconnect()`` is invoked on block exit so
       the websocket / HTTP client are always released even when user code
       raises.
@@ -156,6 +157,9 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
             api_host=options.api_host, api_key=options.api_key
         )
 
+        # Set when ``disconnect()`` stops waiting for the end of the session.
+        self._termination_error: Optional[RealTimeError] = None
+
         # Created lazily in ``connect()`` so they bind to the loop that runs
         # ``connect()``, not whatever loop was current at ``__init__`` time
         # (matters on Python 3.8/3.9 and avoids "no running event loop"
@@ -185,6 +189,7 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
         self._stop_event = asyncio.Event()
 
         _emit_param_warnings(params)
+        self._set_audio_format(params)
 
         uri = _build_uri(self._options.api_host, params)
         headers = _build_headers(self._options)
@@ -279,10 +284,7 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
                 and asyncio.current_task() is not self._read_task
             ):
                 try:
-                    await asyncio.wait_for(
-                        self._stop_event.wait(),
-                        timeout=self._options.terminate_timeout,
-                    )
+                    await self._wait_for_termination(self._stop_event)
                 except asyncio.TimeoutError:
                     pass
 
@@ -300,8 +302,36 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
             except Exception:
                 logger.exception("Streaming task raised during disconnect")
 
+        if self._termination_error is not None:
+            await self._report_connection_closed(self._termination_error)
         await self._close_websocket()
         await self._client.aclose()
+
+    async def _wait_for_termination(self, stop_event: asyncio.Event) -> None:
+        """Wait until the session has ended.
+
+        Raises ``asyncio.TimeoutError``, with ``_termination_error`` set, when
+        the server does not end it in time.
+        """
+        if not self._options.terminate_timeout:
+            return
+        asked_at = time.monotonic()
+        while not stop_event.is_set():
+            left = self._termination_wait_left(asked_at)
+            if left <= 0:
+                self._termination_error = _termination_missing_error(
+                    time.monotonic() - asked_at
+                )
+                raise asyncio.TimeoutError
+            if self._write_task is not None and self._write_task.done():
+                try:
+                    await self._send(b"")
+                except websockets.exceptions.ConnectionClosed:
+                    pass  # the read task reports it
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=min(left, 1))
+            except asyncio.TimeoutError:
+                pass
 
     async def _close_websocket(self) -> None:
         if not self._websocket:
@@ -441,6 +471,7 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
                     return
                 await self._report_connection_closed(exc)
                 return
+            self._note_sent(data)
 
             if is_terminate:
                 return

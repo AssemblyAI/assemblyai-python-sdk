@@ -497,7 +497,10 @@ class RealTimeTranscriberOptions(BaseModel):
     # Seconds to wait between handshake attempts. Must be non-negative.
     connection_retry_delay: float = Field(default=0.5, ge=0)
     # Seconds disconnect(terminate=True) waits for the server's
-    # TerminationEvent (and any final Turn) before tearing down. Must be non-negative.
+    # TerminationEvent (and any final Turn) before it reports an Error and tears
+    # down. They start when the server can be through with the audio, which is
+    # later than the call if audio was sent faster than real time. 0 does not
+    # wait. Must be non-negative.
     terminate_timeout: float = Field(default=5.0, ge=0)
 
 

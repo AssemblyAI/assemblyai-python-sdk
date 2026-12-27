@@ -160,6 +160,24 @@ def test_disconnect_returns_while_a_send_is_blocked(dead_options, terminate):
     assert not transcriber._read_thread.is_alive()
 
 
+def test_a_dead_network_ends_the_wait_for_the_last_turns(dead_options, short_limits):
+    # Given: a minute of audio that was sent at once
+    transcriber = RealTimeTranscriber(dead_options)
+    errors = []
+    transcriber.on(RealTimeEvents.Error, lambda _, e: errors.append(e))
+    transcriber.connect(RealTimeParameters(sample_rate=16000))
+    transcriber.stream(b"\x00" * 64000)
+    transcriber._note_sent(b"\x00" * 32000 * 60)
+
+    # When: disconnecting
+    started = time.monotonic()
+    transcriber.disconnect(terminate=True)
+
+    # Then: the wait ends when the connection is lost
+    assert time.monotonic() - started < 10
+    assert [error.code for error in errors] == [1006]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("audio", [_A_LOT_OF_AUDIO, []], ids=["send blocks", "idle"])
 async def test_async_a_dead_network_is_reported_as_an_error(
@@ -207,3 +225,18 @@ async def test_async_disconnect_returns_while_a_send_is_blocked(
     await asyncio.sleep(0.5)
 
     await asyncio.wait_for(transcriber.disconnect(terminate=terminate), 10)
+
+
+@pytest.mark.asyncio
+async def test_async_a_dead_network_ends_the_wait_for_the_last_turns(
+    dead_options, short_limits
+):
+    transcriber = AsyncRealTimeTranscriber(dead_options)
+    errors = []
+    transcriber.on(RealTimeEvents.Error, lambda _, e: errors.append(e))
+    await transcriber.connect(RealTimeParameters(sample_rate=16000))
+    await transcriber.stream(b"\x00" * 64000)
+    transcriber._note_sent(b"\x00" * 32000 * 60)
+
+    await asyncio.wait_for(transcriber.disconnect(terminate=True), 10)
+    assert [error.code for error in errors] == [1006]

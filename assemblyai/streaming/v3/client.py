@@ -26,6 +26,7 @@ from ._base import (
     _emit_param_warnings,
     _normalize_min_turn_silence,
     _resolve_options,
+    _termination_missing_error,
     _user_agent,
     _warn_connect_only_session_params,
 )
@@ -146,6 +147,7 @@ class RealTimeTranscriber(_BaseStreamingClient):
             self._connect_started = True
 
         _emit_param_warnings(params)
+        self._set_audio_format(params)
 
         uri = _build_uri(self._options.api_host, params)
         headers = _build_headers(self._options)
@@ -204,10 +206,12 @@ class RealTimeTranscriber(_BaseStreamingClient):
         """Stop the read/write threads and close the WebSocket.
 
         Pass ``terminate=True`` for a graceful close — the client sends a
-        ``TerminateSession`` frame and waits up to ``options.terminate_timeout``
-        seconds for the server's ``TerminationEvent`` (which reports total
-        audio duration). Without ``terminate=True`` the WebSocket is closed
-        without notifying the server.
+        ``TerminateSession`` frame and waits for the last turns and the
+        server's ``TerminationEvent`` (which reports total audio duration).
+        If that has not come ``options.terminate_timeout`` seconds after the
+        server can be through with the audio, an ``Error`` is dispatched.
+        Without ``terminate=True`` the WebSocket is closed without notifying
+        the server.
         """
         # Enqueue Terminate even when stop is already set: `_write_message`
         # bypasses the stop gate for TerminateSession so the frame still
@@ -223,7 +227,7 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 self._read_thread.is_alive()
                 and threading.current_thread() is not self._read_thread
             ):
-                self._stop_event.wait(timeout=self._options.terminate_timeout)
+                self._wait_for_termination()
 
         self._stop_event.set()
         # The write thread ends only when its send does.
@@ -239,6 +243,26 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 logger.debug("Thread join skipped: %s", exc)
 
         self._close_websocket()
+
+    def _wait_for_termination(self) -> None:
+        if not self._options.terminate_timeout:
+            return
+        asked_at = time.monotonic()
+        while not self._stop_event.is_set():
+            left = self._termination_wait_left(asked_at)
+            if left <= 0:
+                # The read thread dispatches the messages it already has, which
+                # can wait for a handler, and then reports this.
+                self._pending_close_error = _termination_missing_error(
+                    time.monotonic() - asked_at
+                )
+                return
+            if not self._write_thread.is_alive():
+                try:
+                    self._send(b"")
+                except websockets.exceptions.ConnectionClosed:
+                    pass  # the read thread reports it
+            self._stop_event.wait(timeout=min(left, 1))
 
     def _close_websocket(self) -> None:
         if not self._websocket:
@@ -345,6 +369,7 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 self._pending_close_error = exc
                 self._stop_event.set()
                 return
+            self._note_sent(data)
 
             if is_terminate:
                 return
@@ -373,9 +398,9 @@ class RealTimeTranscriber(_BaseStreamingClient):
             if not self._websocket:
                 raise ValueError("Not connected to the WebSocket server")
 
-            # After a write-thread close, keep reading past stop: recv() still
-            # returns the frames received before the close (a final Turn, the
-            # server's Error) and then raises the close itself.
+            # After a write-thread close, or when no Termination came in time,
+            # keep reading past stop: recv() still returns the frames received
+            # before (a final Turn, the server's Error).
             if self._stop_event.is_set() and self._pending_close_error is None:
                 return
 
