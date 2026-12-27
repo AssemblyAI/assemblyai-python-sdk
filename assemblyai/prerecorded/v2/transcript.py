@@ -16,6 +16,7 @@ from . import api
 from ._base import (
     TERMINAL_STATUSES,
     _BaseTranscript,
+    _poll_delay,
     _poll_timeout_message,
     config_from_response,
 )
@@ -84,9 +85,10 @@ class _TranscriptImpl:
             if self.transcript.status in TERMINAL_STATUSES:
                 break
 
-            interval = self._client.settings.polling_interval
+            elapsed = time.monotonic() - start
+            interval = _poll_delay(self._client.settings, elapsed)
             if poll_timeout is not None:
-                remaining = poll_timeout - (time.monotonic() - start)
+                remaining = poll_timeout - elapsed
                 if remaining <= 0:
                     raise types.TranscriptError(
                         _poll_timeout_message(

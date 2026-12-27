@@ -27,6 +27,32 @@ TERMINAL_STATUSES = (
     types.TranscriptStatus.error,
 )
 
+# Seconds from the first poll to the one that `_poll_delay` adds.
+_EARLY_POLL = 2.0
+
+
+def _poll_delay(settings: types.Settings, elapsed: float) -> float:
+    """
+    Returns the seconds to wait before the next poll.
+
+    That is `settings.polling_interval`. When it is not set, one poll is added
+    before the first interval ends: a short file is usually ready two seconds
+    after its submit. No poll comes later for it.
+
+    Args:
+        `settings`: the client's settings.
+        `elapsed`: the seconds since the wait for the transcript began.
+    """
+
+    interval = settings.polling_interval
+
+    if not settings._is_set("polling_interval"):
+        for poll_at in (_EARLY_POLL, interval):
+            if elapsed < poll_at:
+                return poll_at - elapsed
+
+    return interval
+
 
 def _raise_for_status(
     response: httpx.Response,

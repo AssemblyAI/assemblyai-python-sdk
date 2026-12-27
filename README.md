@@ -2221,6 +2221,7 @@ aai.settings.api_key = "YOUR_API_KEY"
 aai.settings.http_timeout = 60.0
 
 # The polling interval in seconds for long-running requests, default is 3.0
+# (with one more poll after 2 seconds, for short files)
 aai.settings.polling_interval = 10.0
 
 # Per-operation timeouts for the sync API. transcribe(), transcribe_live() and
@@ -2455,7 +2456,7 @@ def on_error(client, error: RealTimeError):
 
 ## Polling Intervals
 
-By default we poll the `Transcript`'s status each `3s`. In case you would like to adjust that interval:
+By default we poll the `Transcript`'s status each `3s`, and once more after `2s`, by when a short file is usually ready. An interval that you set is used as it is. In case you would like to adjust that interval:
 
 ```python
 import assemblyai as aai
