@@ -333,6 +333,20 @@ def test_close_releases_a_stream_read_outside_a_with_block():
         speech.close()  # and a second close is harmless
 
 
+def test_close_before_first_read_never_sends_speech_request():
+    def reject_request(request):
+        pytest.fail("a closed stream sent a speech request")
+
+    with httpx.Client(transport=httpx.MockTransport(reject_request)) as http:
+        speech = api.stream_speech(
+            http, base_url="https://tts.test", body={"text": "Hi."}, timeout=5.0
+        )
+        speech.close()
+        speech.close()
+        with pytest.raises(httpx.StreamClosed):
+            speech.read()
+
+
 class _JsonBody(httpx.SyncByteStream):
     closed = False
 
