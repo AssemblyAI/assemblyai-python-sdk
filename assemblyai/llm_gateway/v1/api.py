@@ -46,6 +46,10 @@ def _error_from_response(response: httpx.Response) -> types.LLMGatewayError:
 
     if not message:
         message = f"LLM Gateway request failed with status {response.status_code}"
+    if errors:
+        # The message of a refused request is only "invalid request body". The
+        # reasons are part of the text, which is what a log or traceback shows.
+        message = f"{message}: {'; '.join(str(error) for error in errors)}"
 
     return types.LLMGatewayError(
         message,

@@ -194,6 +194,31 @@ def test_error_carries_metadata_errors_list(httpx_mock: HTTPXMock):
     assert exc_info.value.errors == ["target_languages is empty"]
 
 
+def test_error_text_names_the_reasons(httpx_mock: HTTPXMock):
+    # Given a refusal whose reasons are in the envelope's error list only
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.BAD_REQUEST,
+        json={
+            "message": "invalid request body",
+            "code": 400,
+            "request_id": "req-1",
+            "metadata": {"errors": ["model a does not support stream", "b is empty"]},
+        },
+    )
+
+    # When the request fails
+    with pytest.raises(aai.LLMGatewayError) as exc_info:
+        aai.LLMGateway().chat.completions.create(model="a", messages=[])
+
+    # Then its text, which is what a log shows, names them
+    assert str(exc_info.value) == (
+        "invalid request body: model a does not support stream; b is empty"
+    )
+    assert exc_info.value.errors == ["model a does not support stream", "b is empty"]
+
+
 def test_error_handles_legacy_auth_error_envelope(httpx_mock: HTTPXMock):
     # Given a mocked 401 response using the legacy auth-middleware envelope
     # ({"error", "status", "request_id"} — raised before any route handler runs)

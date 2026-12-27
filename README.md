@@ -1927,7 +1927,7 @@ except aai.LLMGatewayError as error:
 
 - `.status_code` — the HTTP status
 - `.request_id` — for support correlation
-- `.errors` — validation messages when the server sent any (e.g. a failed `understanding.validate()`), `None` otherwise
+- `.errors` — validation messages when the server sent any (e.g. a failed `understanding.validate()`), `None` otherwise. They are part of `str(error)` too
 
 A stream sends its request when iteration starts, so for a stream the iteration raises the error: before the first chunk if the request is refused, or after the chunks already received if the body is cut mid-stream (retry the request then).
 
