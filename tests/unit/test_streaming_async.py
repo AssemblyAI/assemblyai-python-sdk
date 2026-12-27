@@ -2045,6 +2045,30 @@ async def test_an_http_rejection_from_the_installed_websockets_client_is_not_ret
     ]
 
 
+async def test_stream_skips_empty_chunks(mocker: MockFixture):
+    # Given: a connected client
+    fake_ws = _FakeAsyncWebSocket()
+    _patch_connect(mocker, fake_ws)
+    client = AsyncStreamingClient(
+        StreamingClientOptions(
+            api_key="test", api_host="api.example.com", terminate_timeout=0
+        )
+    )
+    await client.connect(_default_params())
+
+    # When: a source yields empty chunks between the audio
+    await client.stream([b"x", b"", bytearray(), b"yy"])
+    await client.stream(b"")
+    await client.disconnect(terminate=True)
+
+    # Then: only the audio is sent, since the server ends the session on an
+    # empty frame
+    assert [frame for frame in fake_ws.sent if isinstance(frame, bytes)] == [
+        b"x",
+        b"yy",
+    ]
+
+
 @pytest.mark.parametrize("wrap", [bytearray, memoryview])
 async def test_stream_accepts_bytes_like_buffer(mocker: MockFixture, wrap):
     fake_ws = _FakeAsyncWebSocket()

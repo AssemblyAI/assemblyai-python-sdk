@@ -291,6 +291,9 @@ class RealTimeTranscriber(_BaseStreamingClient):
             is_terminate = isinstance(data, TerminateSession)
             if not is_terminate and self._stop_event.is_set():
                 return
+            if data == b"":
+                # The server ends the session on an empty audio frame.
+                continue
 
             try:
                 if isinstance(data, bytes):
