@@ -9,6 +9,10 @@ from .models import TTSError, TTSResponse, TTSResponseInfo
 # only in the body's `stream` field.
 ENDPOINT_SPEECH = "/v1/speech"
 
+# Requested by `warm()` only to open a connection: any answer, a 404 included,
+# means that it is open.
+ENDPOINT_WARM = "/v1/warm"
+
 # Statuses an answer made before the request reached the API can carry; those
 # answers have no JSON body, so `retryable` is decided from the status alone.
 _RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})

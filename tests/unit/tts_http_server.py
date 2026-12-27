@@ -1,7 +1,7 @@
 """A local HTTP/1.1 Text-to-Speech host for the connection tests of
 `test_tts.py` and `test_tts_async.py`: it answers every POST with audio and
-counts the TCP connections it accepts, so a test can tell a reused
-connection from a new one."""
+every GET with a 404, and counts the TCP connections it accepts, so a test can
+tell a reused connection from a new one."""
 
 import contextlib
 import http.server
@@ -46,6 +46,12 @@ class CountingTTSServer(http.server.ThreadingHTTPServer):
 
 class _AudioHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keeps connections open between requests
+
+    def do_GET(self) -> None:
+        # What the API answers on a path it does not have.
+        self.send_response(404)
+        self.send_header("content-length", "0")
+        self.end_headers()
 
     def do_POST(self) -> None:
         server = cast(CountingTTSServer, self.server)

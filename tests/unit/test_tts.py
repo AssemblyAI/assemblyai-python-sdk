@@ -924,6 +924,34 @@ def test_a_request_within_the_tts_keepalive_expiry_reuses_the_connection():
             client.close()
 
 
+def test_warm_opens_the_connection_the_next_request_uses():
+    # Given: a client that has sent nothing yet
+    with serving(_AUDIO, _OK_HEADERS) as server:
+        client = aai.Client(
+            settings=aai.Settings(api_key="test", tts_base_url=server.url)
+        )
+        tts = aai.TextToSpeech(client=client)
+        try:
+            # When: it is warmed (the host answers the probe with a 404)
+            warmed = tts.warm()
+
+            # Then: the connection is open and the first request uses it
+            assert warmed is True
+            assert server.connections == 1
+            tts.synthesize("One.")
+            assert server.connections == 1
+        finally:
+            client.close()
+
+
+def test_warm_returns_false_on_transport_error(httpx_mock: HTTPXMock):
+    # Given: an unreachable TTS host
+    httpx_mock.add_exception(httpx.ConnectError("connection refused"))
+
+    # When warming, Then: the failure is reported as False, not raised
+    assert aai.TextToSpeech().warm() is False
+
+
 def test_a_request_after_the_tts_keepalive_expiry_opens_a_new_connection():
     # Given: a Text-to-Speech pool that keeps idle connections 0.2 s
     with serving(_AUDIO, _OK_HEADERS) as server:

@@ -456,3 +456,31 @@ async def test_a_forked_child_drops_the_inherited_tts_pool_without_a_warning():
     assert inherited() is None
     assert [str(warning.message) for warning in caught] == []
     await client.aclose()
+
+
+async def test_warm_opens_the_connection_the_next_request_uses():
+    # Given: a client that has sent nothing yet
+    with serving(_AUDIO, _OK_HEADERS) as server:
+        client = aai.AsyncClient(
+            settings=aai.Settings(api_key="test", tts_base_url=server.url)
+        )
+        async with client:
+            tts = aai.AsyncTextToSpeech(client=client)
+
+            # When: it is warmed (the host answers the probe with a 404)
+            warmed = await tts.warm()
+
+            # Then: the connection is open and the first request uses it
+            assert warmed is True
+            assert server.connections == 1
+            await tts.synthesize("One.")
+            assert server.connections == 1
+
+
+async def test_warm_returns_false_on_transport_error(httpx_mock: HTTPXMock):
+    # Given: an unreachable TTS host
+    httpx_mock.add_exception(httpx.ConnectError("connection refused"))
+
+    # When warming, Then: the failure is reported as False, not raised
+    async with aai.AsyncTextToSpeech() as tts:
+        assert await tts.warm() is False
