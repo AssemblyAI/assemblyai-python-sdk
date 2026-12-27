@@ -643,6 +643,20 @@ def test_transcribe_group_urls_fails_during_polling(httpx_mock: HTTPXMock):
     assert failures[0].status_code == httpx.codes.INTERNAL_SERVER_ERROR
 
 
+@pytest.mark.parametrize(
+    "cpu_count, expected", [(None, 8), (1, 8), (2, 8), (8, 8), (9, 8), (64, 63)]
+)
+def test_default_max_workers(monkeypatch, cpu_count, expected):
+    """
+    Tests that the `_async` methods run several jobs at once on a small machine.
+    """
+
+    monkeypatch.setattr(os, "cpu_count", lambda: cpu_count)
+
+    assert aai.Transcriber()._executor._max_workers == expected
+    assert aai.Transcriber(max_workers=2)._executor._max_workers == 2
+
+
 def test_transcribe_async_url_succeeds(httpx_mock: HTTPXMock):
     # create a mock response of a processing transcript
     mock_processing_response = factories.generate_dict_factory(
