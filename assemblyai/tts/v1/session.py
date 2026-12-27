@@ -1,5 +1,6 @@
 import json
 import logging
+import queue
 import threading
 from typing import Any, Callable, Dict, Iterator, List, Optional, Union
 from urllib.parse import urlsplit
@@ -528,21 +529,38 @@ class TTSSession:
                 self._begun.set()
                 self._put(("closed", None, None))
 
-    def _read_frames(self) -> None:
-        from websockets.exceptions import ConnectionClosed
+    def _receive(self, ws: Any, frames: "queue.SimpleQueue[Any]") -> None:
+        """
+        Takes every frame off the socket as it arrives, on a thread of its own,
+        and puts the exception that ended the connection behind the last one.
 
+        Audio arrives several times faster than it plays, so frames wait in
+        `frames` while an `Audio` handler plays. Left on the socket, they
+        would hold back what comes behind them, such as the answer to
+        websockets' ping or to `close()`.
+        """
+
+        try:
+            while True:
+                frames.put(ws.recv())
+        except Exception as exc:
+            frames.put(exc)
+
+    def _read_frames(self) -> None:
         ws = self._ws
-        while not self._stopped.is_set() and ws is not None:
-            try:
-                raw = ws.recv(timeout=1)
-            except TimeoutError:
-                continue
-            except ConnectionClosed as exc:
-                self._on_closed(exc)
-                return
-            except Exception as exc:  # the socket was closed under us
-                if not self._stopped.is_set():
-                    self._on_closed(exc)
+        if ws is None:  # closed already
+            return
+        frames: "queue.SimpleQueue[Any]" = queue.SimpleQueue()
+        threading.Thread(
+            target=self._receive,
+            args=(ws, frames),
+            name="assemblyai-tts-receiver",
+            daemon=True,
+        ).start()
+        while not self._stopped.is_set():
+            raw = frames.get()
+            if isinstance(raw, Exception):  # the connection ended
+                self._on_closed(raw)
                 return
             if isinstance(raw, bytes):
                 continue

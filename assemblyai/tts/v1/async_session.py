@@ -112,6 +112,7 @@ class AsyncTTSSession:
         self._ws: Any = None
         # Created in `connect()`, so they bind to the running loop.
         self._reader: Optional["asyncio.Task[None]"] = None
+        self._receiver: Optional["asyncio.Task[None]"] = None
         self._begun: Any = None
         self._stopped: Any = None
         self._queue: Any = None
@@ -246,6 +247,8 @@ class AsyncTTSSession:
             # Also when the caller is cancelled, which then propagates.
             if reader is not None and not reader.done():
                 reader.cancel()
+            if self._receiver is not None:
+                self._receiver.cancel()
 
     async def __aenter__(self) -> "AsyncTTSSession":
         await self.connect()
@@ -455,21 +458,26 @@ class AsyncTTSSession:
                 self._begun.set()
                 self._put(("closed", None, None))
 
-    async def _read_frames(self) -> None:
-        from websockets.exceptions import ConnectionClosed
+    async def _receive(self, ws: Any, frames: "asyncio.Queue[Any]") -> None:
+        """Takes every frame off the socket as it arrives; see
+        `TTSSession._receive`."""
 
+        try:
+            while True:
+                frames.put_nowait(await ws.recv())
+        except Exception as exc:
+            frames.put_nowait(exc)
+
+    async def _read_frames(self) -> None:
         ws = self._ws
-        while not self._stopped.is_set() and ws is not None:
-            try:
-                raw = await ws.recv()
-            except ConnectionClosed as exc:
-                await self._on_closed(exc)
-                return
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                if not self._stopped.is_set():
-                    await self._on_closed(exc)
+        if ws is None:  # closed already
+            return
+        frames: "asyncio.Queue[Any]" = asyncio.Queue()
+        self._receiver = asyncio.create_task(self._receive(ws, frames))
+        while not self._stopped.is_set():
+            raw = await frames.get()
+            if isinstance(raw, Exception):  # the connection ended
+                await self._on_closed(raw)
                 return
             if isinstance(raw, bytes):
                 continue

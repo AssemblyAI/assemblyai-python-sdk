@@ -12,7 +12,7 @@ import ssl
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -155,7 +155,7 @@ class _FakeServer:
 
     def recv(self, timeout: Optional[float] = None) -> str:
         try:
-            item = self.inbox.get(timeout=0.02)
+            item = self.inbox.get(timeout=timeout)
         except queue.Empty:
             raise TimeoutError()
         if isinstance(item, Exception):
@@ -164,6 +164,18 @@ class _FakeServer:
 
     def close(self) -> None:
         self.closed = True
+        self.push(ConnectionClosedOK(Close(1000, ""), None))
+
+
+def _wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> bool:
+    """Whether `condition()` turns true within `timeout` seconds."""
+
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
 
 
 @pytest.fixture
@@ -649,16 +661,14 @@ def test_unread_audio_is_bounded_and_dropped_oldest_first(server, caplog):
         # audio of a request nobody reads floods the pull queue
         for _ in range(PULL_QUEUE_FRAMES + 5):
             server.push({"type": "Audio", "audio": "AA==", "flush_id": 7})
-        deadline = time.monotonic() + 5
-        while not server.inbox.empty() and time.monotonic() < deadline:
-            time.sleep(0.01)  # let the reader queue the flood before anyone reads
+        # let the reader queue the flood before anyone reads
+        assert _wait_until(lambda: "oldest are being dropped" in caplog.text)
         assert len(session._queue) == PULL_QUEUE_FRAMES
         session.generate("y")
         flush_id = session.flush()
         # still served after the flood
         assert b"".join(_drain(session.audio(flush_id))) == b"y"
     assert session._queue.max_audio == PULL_QUEUE_FRAMES
-    assert "oldest are being dropped" in caplog.text
 
 
 def test_an_overflow_drops_audio_but_never_the_end_of_a_request(server, mocker, caplog):
@@ -878,6 +888,59 @@ def test_an_exception_inside_with_closes_without_terminate(server):
             raise RuntimeError("boom")
     assert server.sent == []
     assert server.closed
+
+
+def test_the_socket_is_read_while_a_handler_plays(server):
+    server.answer_flush = False
+    played = threading.Event()
+    heard: List[bytes] = []
+
+    def play(event: aai.TTSAudioEvent) -> None:
+        played.wait(10)
+        heard.append(event.audio)
+
+    with aai.TTSSession() as session:
+        session.on(aai.TTSEvents.Audio, play)
+        session.flush()
+        for _ in range(100):
+            server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        try:
+            # nothing of the audio may wait on the socket for the handler
+            assert _wait_until(server.inbox.empty)
+            assert heard == []
+        finally:
+            played.set()
+    # and the handler still gets all of it before the session ends
+    assert len(heard) == 100
+    assert session.termination is not None
+
+
+def test_close_inside_a_handler_takes_the_audio_on_its_way_off_the_socket(server):
+    # websockets' close() waits for the API's close frame, which comes behind
+    # the audio already on its way
+    server.answer_flush = False
+    session = aai.TTSSession()
+    heard: List[bytes] = []
+    left_on_the_socket: List[int] = []
+
+    def close() -> None:
+        _wait_until(server.inbox.empty, timeout=1)
+        left_on_the_socket.append(server.inbox.qsize())
+        server.push(ConnectionClosedOK(Close(1000, ""), None))
+
+    def hang_up(event: aai.TTSAudioEvent) -> None:
+        heard.append(event.audio)
+        session.close()
+
+    server.close = close
+    session.on(aai.TTSEvents.Audio, hang_up)
+    session.connect()
+    session.flush()
+    for _ in range(100):
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+    assert _wait_until(lambda: bool(left_on_the_socket))
+    assert left_on_the_socket == [0]
+    assert len(heard) == 1
 
 
 def test_wrong_config_type_is_a_type_error():

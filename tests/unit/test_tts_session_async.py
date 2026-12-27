@@ -4,8 +4,9 @@ import asyncio
 import base64
 import json
 import ssl
+import time
 from types import SimpleNamespace
-from typing import Any, AsyncIterable, List, Optional, Tuple
+from typing import Any, AsyncIterable, Callable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -161,6 +162,17 @@ async def _drain(items: AsyncIterable[Any], timeout: float = 5.0) -> List[Any]:
     return await asyncio.wait_for(collect(), timeout)
 
 
+async def _wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> bool:
+    """Whether `condition()` turns true within `timeout` seconds."""
+
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        await asyncio.sleep(0.01)
+    return True
+
+
 @pytest_asyncio.fixture
 async def server(mocker):
     # Built inside the running loop: on Python 3.9 an asyncio.Queue binds to
@@ -254,6 +266,68 @@ async def test_a_failed_handshake_keeps_its_status_and_says_if_retryable(
     assert exc_info.value.status_code == status
     assert exc_info.value.retryable is retryable
     assert exc_info.value.__cause__ is failure
+
+
+async def test_the_socket_is_read_while_a_handler_plays(server):
+    server.answer_flush = False
+    played = asyncio.Event()
+    heard: List[bytes] = []
+
+    async def play(event: aai.TTSAudioEvent) -> None:
+        await played.wait()
+        heard.append(event.audio)
+
+    async with aai.AsyncTTSSession() as session:
+        session.on(aai.TTSEvents.Audio, play)
+        await session.flush()
+        for _ in range(100):
+            server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        # nothing of the audio may wait on the socket for the handler
+        assert await _wait_until(server.inbox.empty)
+        assert heard == []
+        played.set()
+    # and the handler still gets all of it before the session ends
+    assert len(heard) == 100
+    assert session.termination is not None
+
+
+async def test_close_inside_a_handler_takes_the_audio_on_its_way_off_the_socket(
+    server,
+):
+    # websockets' close() waits for the API's close frame, which comes behind
+    # the audio already on its way
+    server.answer_flush = False
+    session = aai.AsyncTTSSession()
+    heard: List[bytes] = []
+    left_on_the_socket: List[int] = []
+
+    async def close() -> None:
+        await _wait_until(server.inbox.empty, timeout=1)
+        left_on_the_socket.append(server.inbox.qsize())
+        server.push(ConnectionClosedOK(Close(1000, ""), None))
+
+    async def hang_up(event: aai.TTSAudioEvent) -> None:
+        heard.append(event.audio)
+        await session.close()
+
+    server.close = close
+    session.on(aai.TTSEvents.Audio, hang_up)
+    await session.connect()
+    await session.flush()
+    for _ in range(100):
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+    assert await _wait_until(lambda: bool(left_on_the_socket))
+    assert left_on_the_socket == [0]
+    assert len(heard) == 1
+
+
+async def test_close_leaves_no_task_behind(server):
+    before = asyncio.all_tasks()
+    session = aai.AsyncTTSSession()
+    await session.connect()
+    assert asyncio.all_tasks() != before
+    await session.close()
+    assert await _wait_until(lambda: asyncio.all_tasks() == before)
 
 
 async def test_handlers_may_be_coroutines(server):
