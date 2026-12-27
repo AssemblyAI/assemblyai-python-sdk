@@ -83,14 +83,30 @@ POLL_TIMES = [
 ]
 
 
-def record_polls(httpx_mock: HTTPXMock, clock, response, ready_at: float) -> list:
-    """Answers `completed` from `ready_at` on. Returns the times of the polls."""
+# How long the answer to a poll takes, and when a transcript that is ready after
+# seven seconds is polled by default. Without the poll at 2 the rest is the same.
+SLOW_POLL_TIMES = [
+    pytest.param(0.1, [0, 2, 3.1, 6.2, 9.3], id="usual"),
+    pytest.param(0.6, [0, 2, 3.6, 7.2], id="slow"),
+    pytest.param(1.2, [0, 2, 4.2, 8.4], id="slower-than-the-added-poll-is-early"),
+    pytest.param(2.5, [0, 5.5, 11], id="slower-than-the-added-poll"),
+]
+
+
+def record_polls(
+    httpx_mock: HTTPXMock, clock, response, ready_at: float, takes: float = 0.0
+) -> list:
+    """
+    Answers `completed` from `ready_at` on, `takes` seconds after the request.
+    Returns the times of the polls.
+    """
 
     times = []
 
     def answer(request: httpx.Request) -> httpx.Response:
         times.append(clock.now)
         status = "completed" if clock.now >= ready_at else "processing"
+        clock.now += takes
         return httpx.Response(200, json={**response.dict(), "status": status})
 
     httpx_mock.add_callback(answer)
@@ -136,14 +152,43 @@ async def test_async_poll_times(httpx_mock: HTTPXMock, monkeypatch, settings, ex
     assert times == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("takes, expected", SLOW_POLL_TIMES)
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+def test_poll_times_with_slow_answers(httpx_mock, monkeypatch, takes, expected):
+    response, _ = response_and_settings()
+    clock = Clock()
+    monkeypatch.setattr(transcript, "time", clock)
+    times = record_polls(httpx_mock, clock, response, ready_at=7.0, takes=takes)
+    client = aai.Client(settings=aai.Settings(api_key="test"))
+
+    aai.Transcript.from_response(client=client, response=response).wait_for_completion()
+
+    assert times == pytest.approx(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes, expected", SLOW_POLL_TIMES)
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+async def test_async_poll_times_with_slow_answers(
+    httpx_mock, monkeypatch, takes, expected
+):
+    response, _ = response_and_settings()
+    clock = Clock()
+    monkeypatch.setattr(async_transcript, "time", clock)
+    monkeypatch.setattr(
+        async_transcript, "asyncio", SimpleNamespace(sleep=clock.async_sleep)
+    )
+    times = record_polls(httpx_mock, clock, response, ready_at=7.0, takes=takes)
+
+    async with aai.AsyncClient(settings=aai.Settings(api_key="test")) as client:
+        result = aai.AsyncTranscript.from_response(client=client, response=response)
+        await result.wait_for_completion()
+
+    assert times == pytest.approx(expected)
+
+
 def test_poll_delay_of_an_interval_from_the_environment(monkeypatch):
     monkeypatch.setenv("ASSEMBLYAI_POLLING_INTERVAL", "3")
-
-    assert _base._poll_delay(aai.Settings(api_key="test"), elapsed=0.0) == 3.0
-
-
-def test_poll_delay_after_a_slow_first_poll():
     settings = aai.Settings(api_key="test")
 
-    assert _base._poll_delay(settings, elapsed=2.5) == 0.5
-    assert _base._poll_delay(settings, elapsed=4.0) == 3.0
+    assert _base._poll_delay(settings, elapsed=0.0, first_poll=0.0) == 3.0

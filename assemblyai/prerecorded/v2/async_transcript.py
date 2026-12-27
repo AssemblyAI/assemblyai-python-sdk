@@ -109,6 +109,7 @@ class AsyncTranscript(_BaseTranscript):
 
         transcript_id = self._require_id("wait for completion")
         start = time.monotonic()
+        first_poll: Optional[float] = None
 
         while True:
             # No try-except - if there is an HTTP error then surface it to user
@@ -131,7 +132,9 @@ class AsyncTranscript(_BaseTranscript):
                 return self
 
             elapsed = time.monotonic() - start
-            interval = _poll_delay(self._client.settings, elapsed)
+            if first_poll is None:
+                first_poll = elapsed
+            interval = _poll_delay(self._client.settings, elapsed, first_poll)
             if poll_timeout is not None:
                 remaining = poll_timeout - elapsed
                 if remaining <= 0:
