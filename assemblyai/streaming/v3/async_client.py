@@ -42,6 +42,7 @@ except ImportError:  # pragma: no cover - exercised on websockets <13 only
 
 from ._base import (
     _CLOSE_WAIT_SEC,
+    _MAX_QUEUE,
     _as_bytes_chunk,
     _BaseStreamingClient,
     _build_headers,
@@ -100,10 +101,7 @@ def websocket_connect_async(
         open_timeout=open_timeout,
         # The write task sends the pings.
         ping_interval=None,
-        # By default websockets stops reading the connection while 16 messages
-        # wait for ``recv()``. The server's pings would then stay unanswered
-        # while an event handler is awaited.
-        max_queue=None,
+        max_queue=_MAX_QUEUE,
         **{_WS_HEADER_KW: additional_headers},
     )
 
@@ -160,6 +158,10 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
         self._client = _AsyncHTTPClient(
             api_host=options.api_host, api_key=options.api_key
         )
+
+        # Set when the connection is dropped because the network is gone.
+        self._lost = False
+        self._lost_check: Optional[asyncio.TimerHandle] = None
 
         # Set when ``disconnect()`` stops waiting for the end of the session.
         self._termination_error: Optional[RealTimeError] = None
@@ -349,6 +351,18 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
         except (OSError, websockets.exceptions.WebSocketException) as exc:
             logger.debug("Error closing websocket: %s", exc)
 
+    def _check_connection_later(self) -> None:
+        self._lost_check = asyncio.get_running_loop().call_later(
+            1, self._check_connection
+        )
+
+    def _check_connection(self) -> None:
+        if self._connection_lost():
+            self._lost = True
+            self._drop_connection()
+        else:
+            self._check_connection_later()
+
     def _drop_connection(self) -> None:
         """End the connection without a closing handshake."""
         transport = getattr(self._websocket, "transport", None)
@@ -512,17 +526,20 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
             if self._stop_event.is_set():
                 return
 
+            # Not ``wait_for(recv())``: up to Python 3.11 it adds a task to every
+            # message, and websockets 13.0 to 14.0 discard what is still unread
+            # when the server closes meanwhile.
+            self._check_connection_later()
             try:
-                message_data = await asyncio.wait_for(self._websocket.recv(), timeout=1)
-            except asyncio.TimeoutError:
-                if self._connection_lost():
-                    self._drop_connection()
-                    await self._report_connection_closed(_connection_lost_error())
-                    return
-                continue
+                message_data = await self._websocket.recv()
             except websockets.exceptions.ConnectionClosed as exc:
-                await self._report_connection_closed(exc)
+                await self._report_connection_closed(
+                    _connection_lost_error() if self._lost else exc
+                )
                 return
+            finally:
+                if self._lost_check is not None:
+                    self._lost_check.cancel()
 
             self._heard_at = time.monotonic()
             message = self._read_event(message_data)

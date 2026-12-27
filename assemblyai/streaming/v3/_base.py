@@ -66,6 +66,11 @@ _LOST_AFTER_SEC = 20.0
 # half of the closing handshake.
 _CLOSE_WAIT_SEC = 2.0
 
+# By default websockets stops reading the connection while 16 messages wait for
+# ``recv()``. The server's pings would then stay unanswered while an event
+# handler is busy. A number, since websockets 13.0 to 14.0 do not take ``None``.
+_MAX_QUEUE = sys.maxsize
+
 # Bytes per sample of the encodings whose size gives their duration.
 _SAMPLE_BYTES = {Encoding.pcm_s16le: 2, Encoding.pcm_mulaw: 1}
 

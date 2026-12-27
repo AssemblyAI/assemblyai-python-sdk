@@ -15,6 +15,7 @@ from websockets.sync.client import connect as _ws_sync_connect
 
 from ._base import (
     _CLOSE_WAIT_SEC,
+    _MAX_QUEUE,
     _as_bytes_chunk,
     _BaseStreamingClient,
     _build_headers,
@@ -57,10 +58,7 @@ _WS_SETTINGS: Dict[str, Any] = {
         ("close_timeout", _CLOSE_WAIT_SEC),
         # The write thread sends the pings.
         ("ping_interval", None),
-        # By default websockets stops reading the connection while 16 messages
-        # wait for ``recv()``. The server's pings would then stay unanswered
-        # while an event handler is busy.
-        ("max_queue", None),
+        ("max_queue", _MAX_QUEUE),
     )
     if name in inspect.signature(_ws_sync_connect).parameters
 }
@@ -408,8 +406,11 @@ class RealTimeTranscriber(_BaseStreamingClient):
             if self._stop_event.is_set() and self._pending_close_error is None:
                 return
 
+            # When no Termination came in time, only the messages that are here
+            # already: more can keep coming for a minute.
+            gave_up = isinstance(self._pending_close_error, RealTimeError)
             try:
-                message_data = self._websocket.recv(timeout=1)
+                message_data = self._websocket.recv(timeout=0.1 if gave_up else 1)
             except TimeoutError:
                 if self._pending_close_error is not None:
                     pending, self._pending_close_error = self._pending_close_error, None
@@ -433,6 +434,8 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 self._handle_warning(message)
             elif message:
                 self._handle_message(message)
+                if isinstance(message, TerminationEvent):
+                    return
 
     def _handle_message(self, message: EventMessage) -> None:
         if isinstance(message, TerminationEvent):

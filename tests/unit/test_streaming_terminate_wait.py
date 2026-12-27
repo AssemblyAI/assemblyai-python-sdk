@@ -26,9 +26,9 @@ def _silence(seconds):
 
 
 @contextlib.contextmanager
-def _server(answers_after, terminate_timeout=0.5):
+def _server(answers_after, terminate_timeout=0.5, stays_open=False):
     """Silent for ``answers_after`` seconds after Terminate, then sends a last
-    event and the Termination."""
+    event and the Termination, and closes the connection unless ``stays_open``."""
 
     def handler(ws):
         with contextlib.suppress(ConnectionClosed):
@@ -38,6 +38,8 @@ def _server(answers_after, terminate_timeout=0.5):
                 ws.recv(timeout=answers_after)
             ws.send(json.dumps({"type": "SpeechStarted", "timestamp": 1}))
             ws.send(json.dumps({"type": "Termination"}))
+            if stays_open:
+                ws.recv(timeout=5)
 
     with serve(handler, "127.0.0.1", 0, close_timeout=0.1) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -94,10 +96,11 @@ def test_terminate_that_gives_up_is_reported_as_an_error():
     assert "last turns may be missing" in str(events[0][1])
 
 
-def test_terminate_dispatches_what_arrived_while_a_handler_was_busy():
+@pytest.mark.parametrize("stays_open", [False, True])
+def test_terminate_dispatches_what_arrived_while_a_handler_was_busy(stays_open):
     # Given: a handler that takes longer than terminate_timeout, and a server
     # that has answered meanwhile
-    with _server(answers_after=0) as options:
+    with _server(answers_after=0, stays_open=stays_open) as options:
         transcriber = RealTimeTranscriber(options)
         transcriber.on(RealTimeEvents.SpeechStarted, lambda *_: time.sleep(1))
         events = _record(transcriber)
@@ -107,8 +110,44 @@ def test_terminate_dispatches_what_arrived_while_a_handler_was_busy():
         # When: disconnecting
         transcriber.disconnect(terminate=True)
 
-    # Then: the message behind the busy handler is not lost
+    # Then: the message behind the busy handler is not lost, and since it says
+    # that the session has ended, there is no Error
     assert _names(events) == ["SpeechStarted", "Termination"]
+
+
+def test_terminate_gives_up_although_events_keep_coming():
+    # Given: a server that goes on sending events after Terminate
+    def handler(ws):
+        with contextlib.suppress(ConnectionClosed):
+            while "Terminate" not in str(ws.recv()):
+                pass
+            for order in range(50):
+                ws.send(json.dumps({"type": "SpeechStarted", "timestamp": order}))
+                with contextlib.suppress(TimeoutError):
+                    ws.recv(timeout=0.2)
+
+    with serve(handler, "127.0.0.1", 0, close_timeout=0.1) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        transcriber = RealTimeTranscriber(
+            RealTimeTranscriberOptions(
+                api_key="test",
+                api_host=f"ws://127.0.0.1:{server.socket.getsockname()[1]}",
+                connect_timeout=5,
+                terminate_timeout=0.5,
+            )
+        )
+        events = _record(transcriber)
+        transcriber.connect(_PARAMS)
+        transcriber.stream(_silence(0.1))
+
+        # When: disconnecting
+        started = time.monotonic()
+        transcriber.disconnect(terminate=True)
+        took = time.monotonic() - started
+
+    # Then: the wait ends after terminate_timeout
+    assert took < 5
+    assert _names(events)[-1] == "Error"
 
 
 def test_terminate_timeout_of_zero_does_not_wait():
