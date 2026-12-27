@@ -622,8 +622,8 @@ read as empty (`completion.choices` is always a list).
 
 **Settings**: `aai.settings.llm_gateway_base_url` (default
 `https://llmgw.us.assemblyai.com`) and `aai.settings.llm_gateway_http_timeout` (default
-`30.0`), both overridable via `ASSEMBLYAI_LLM_GATEWAY_BASE_URL` /
-`ASSEMBLYAI_LLM_GATEWAY_HTTP_TIMEOUT`.
+`30.0`; unset, a request that is not streamed waits up to 600 s for its answer), both
+overridable via `ASSEMBLYAI_LLM_GATEWAY_BASE_URL` / `ASSEMBLYAI_LLM_GATEWAY_HTTP_TIMEOUT`.
 
 ## Asyncio LLM Gateway (`AsyncLLMGateway`)
 

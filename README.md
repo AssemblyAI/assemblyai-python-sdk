@@ -1943,7 +1943,9 @@ import assemblyai as aai
 # for the EU data zone: https://llmgw.eu.assemblyai.com
 aai.settings.llm_gateway_base_url = "https://llmgw.us.assemblyai.com"
 
-# The HTTP timeout in seconds for LLM Gateway requests, default is 30.0
+# The HTTP timeout in seconds for LLM Gateway requests, default is 30.0.
+# When it is not set, a request without stream=True waits up to 600 seconds for
+# its answer, which arrives only when the model has written all of it.
 aai.settings.llm_gateway_http_timeout = 60.0
 ```
 

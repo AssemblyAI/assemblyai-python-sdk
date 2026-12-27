@@ -1,5 +1,5 @@
 import json
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Union
 
 import httpx
 
@@ -122,7 +122,7 @@ def create_completion(
     client: httpx.Client,
     *,
     base_url: str,
-    timeout: float,
+    timeout: Union[float, httpx.Timeout],
     body: Dict[str, Any],
 ) -> models.LLMGatewayChatCompletion:
     """
@@ -186,7 +186,7 @@ def create_understanding(
     client: httpx.Client,
     *,
     base_url: str,
-    timeout: float,
+    timeout: Union[float, httpx.Timeout],
     body: Dict[str, Any],
 ) -> models.LLMGatewayUnderstandingResponse:
     """
@@ -232,7 +232,7 @@ def create_decision(
     client: httpx.Client,
     *,
     base_url: str,
-    timeout: float,
+    timeout: Union[float, httpx.Timeout],
     body: Dict[str, Any],
 ) -> models.LLMGatewayDecisionResponse:
     """

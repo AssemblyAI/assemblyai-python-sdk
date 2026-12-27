@@ -7,7 +7,13 @@ calls themselves.
 
 from typing import Any, Dict, List, Optional, Union
 
+import httpx
+
 from .params import LLMGatewayDecisionQuestionParam, LLMGatewayMessageParam
+
+# How many seconds a request that is not streamed waits for its answer when
+# `settings.llm_gateway_http_timeout` is not set.
+_BUFFERED_READ_TIMEOUT = 600.0
 
 
 class _BaseResource:
@@ -29,6 +35,26 @@ class _BaseResource:
             "base_url": settings.llm_gateway_base_url,
             "timeout": settings.llm_gateway_http_timeout,
         }
+
+    @property
+    def _buffered_http_options(self) -> Dict[str, Any]:
+        """
+        The `_http_options` of a request whose answer is not streamed.
+
+        Such an answer arrives when the model has written all of it, and until
+        then the one read of the response has nothing to receive. The default
+        timeout suits a connect or the next chunk of a stream and is too short
+        for that.
+        """
+        settings = self._gateway.client.settings
+        options = self._http_options
+
+        if not settings._is_set("llm_gateway_http_timeout"):
+            options["timeout"] = httpx.Timeout(
+                settings.llm_gateway_http_timeout, read=_BUFFERED_READ_TIMEOUT
+            )
+
+        return options
 
 
 def completion_body(

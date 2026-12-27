@@ -325,6 +325,39 @@ async def test_chat_completions_stream_ignores_a_cut_after_done(httpx_mock: HTTP
     assert received == ["Hello"]
 
 
+@pytest.mark.parametrize(
+    "settings, buffered, streamed",
+    [({}, 600.0, 30.0), ({"llm_gateway_http_timeout": 5.0}, 5.0, 5.0)],
+)
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+async def test_read_timeouts(httpx_mock: HTTPXMock, settings, buffered, streamed):
+    # Given a client with these settings
+    httpx_mock.add_response(status_code=httpx.codes.BAD_REQUEST, json={})
+    messages = [{"role": "user", "content": "Hi"}]
+
+    # When it sends each kind of request
+    async with aai.AsyncClient(
+        settings=aai.Settings(api_key="test", **settings)
+    ) as client:
+        gateway = aai.AsyncLLMGateway(client=client)
+        for request in (
+            gateway.chat.completions.create(model="gpt-5.5", messages=messages),
+            gateway.understanding.create(transcript_id="t1", request={}),
+            gateway.decisions.create(model="gpt-6-luna", input="", questions=[]),
+        ):
+            with pytest.raises(aai.LLMGatewayError):
+                await request
+        stream = await gateway.chat.completions.create(
+            model="gpt-5.5", messages=messages, stream=True
+        )
+        with pytest.raises(aai.LLMGatewayError):
+            [chunk async for chunk in stream]
+
+    # Then a buffered one waits for the whole answer, and a stream for a chunk
+    timeouts = [r.extensions["timeout"] for r in httpx_mock.get_requests()]
+    assert [t["read"] for t in timeouts] == [buffered, buffered, buffered, streamed]
+
+
 _UNDERSTANDING_RESPONSE = {
     "speech_understanding": {
         "request": {"speaker_identification": {"speaker_type": "name"}},

@@ -502,6 +502,47 @@ def test_chat_completions_stream_ignores_a_cut_after_done(httpx_mock: HTTPXMock)
     assert received == ["Hello"]
 
 
+# The settings of a client, and the read timeouts of its buffered requests and
+# of its streams.
+TIMEOUTS = [
+    pytest.param({}, 600.0, 30.0, id="default"),
+    pytest.param({"llm_gateway_http_timeout": 5.0}, 5.0, 5.0, id="set"),
+    pytest.param(
+        {"llm_gateway_http_timeout": 30.0}, 30.0, 30.0, id="set-to-the-default"
+    ),
+]
+
+
+@pytest.mark.parametrize("settings, buffered, streamed", TIMEOUTS)
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+def test_read_timeouts(httpx_mock: HTTPXMock, settings, buffered, streamed):
+    # Given a client with these settings
+    httpx_mock.add_response(status_code=httpx.codes.BAD_REQUEST, json={})
+    gateway = aai.LLMGateway(
+        client=aai.Client(settings=aai.Settings(api_key="test", **settings))
+    )
+    messages = [{"role": "user", "content": "Hi"}]
+
+    # When it sends each kind of request
+    for request in (
+        lambda: gateway.chat.completions.create(model="gpt-5.5", messages=messages),
+        lambda: gateway.understanding.create(transcript_id="t1", request={}),
+        lambda: gateway.decisions.create(model="gpt-6-luna", input="", questions=[]),
+        lambda: list(
+            gateway.chat.completions.create(
+                model="gpt-5.5", messages=messages, stream=True
+            )
+        ),
+    ):
+        with pytest.raises(aai.LLMGatewayError):
+            request()
+
+    # Then a buffered one waits for the whole answer, and a stream for a chunk
+    timeouts = [r.extensions["timeout"] for r in httpx_mock.get_requests()]
+    assert [t["read"] for t in timeouts] == [buffered, buffered, buffered, streamed]
+    assert {t["connect"] for t in timeouts} == {streamed}
+
+
 _UNDERSTANDING_RESPONSE = {
     "speech_understanding": {
         "request": {"speaker_identification": {"speaker_type": "name"}},

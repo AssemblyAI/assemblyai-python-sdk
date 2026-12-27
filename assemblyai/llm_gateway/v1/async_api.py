@@ -5,7 +5,7 @@ Calls the same endpoints as their sync twins and raises the same
 """
 
 import json
-from typing import Any, AsyncIterator, Dict
+from typing import Any, AsyncIterator, Dict, Union
 
 import httpx
 
@@ -76,7 +76,7 @@ async def create_completion(
     client: httpx.AsyncClient,
     *,
     base_url: str,
-    timeout: float,
+    timeout: Union[float, httpx.Timeout],
     body: Dict[str, Any],
 ) -> models.LLMGatewayChatCompletion:
     """
@@ -139,7 +139,7 @@ async def create_understanding(
     client: httpx.AsyncClient,
     *,
     base_url: str,
-    timeout: float,
+    timeout: Union[float, httpx.Timeout],
     body: Dict[str, Any],
 ) -> models.LLMGatewayUnderstandingResponse:
     """
@@ -185,7 +185,7 @@ async def create_decision(
     client: httpx.AsyncClient,
     *,
     base_url: str,
-    timeout: float,
+    timeout: Union[float, httpx.Timeout],
     body: Dict[str, Any],
 ) -> models.LLMGatewayDecisionResponse:
     """
