@@ -21,6 +21,7 @@ why those methods aren't ``@abstractmethod`` on this base.
 import json
 import logging
 import sys
+import time
 from typing import Any, Callable, Dict, List, Optional, Type, TypeVar, Union
 from urllib.parse import urlencode
 
@@ -51,7 +52,31 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
+# A network that goes away without closing the connection is noticed by what does
+# not come back. A ping is sent every 10 seconds. The connection is lost when
+# nothing has been received for 20 seconds, and the answer to a ping, or room for
+# a send, has been missing for as long. The operating system gives up only after
+# about 15 minutes. websockets' own keepalive waits behind a blocked send, and
+# takes a slow uplink that is busy with audio for a dead one.
+_PING_INTERVAL_SEC = 10.0
+_LOST_AFTER_SEC = 20.0
+
+# Seconds that closing waits: for the send in progress, and for the other end's
+# half of the closing handshake.
+_CLOSE_WAIT_SEC = 2.0
+
+
 _M = TypeVar("_M", bound=BaseModel)
+
+
+def _connection_lost_error() -> RealTimeError:
+    return RealTimeError(
+        message=(
+            "Connection lost: no answer from the server for "
+            f"{_LOST_AFTER_SEC:.0f} seconds"
+        ),
+        code=1006,
+    )
 
 
 def _dump_model(model: BaseModel) -> Dict[str, Any]:
@@ -297,6 +322,13 @@ class _BaseStreamingClient:
         self._connection_closed_reported = False
         self._server_error_reported = False
         self._websocket: Optional[Any] = None
+        # When the send in progress began, ``None`` between sends.
+        self._send_started_at: Optional[float] = None
+        # When the last message was received.
+        self._heard_at = 0.0
+        # When the last ping was sent, and whether its answer has come.
+        self._pinged_at = time.monotonic()
+        self._pong_received: Callable[[], bool] = lambda: True
 
     def on(self, event: RealTimeEvents, handler: Callable) -> None:
         """Register a handler for a streaming event.
@@ -436,6 +468,21 @@ class _BaseStreamingClient:
             )
 
         return None
+
+    def _ping_due(self) -> bool:
+        return (
+            self._pong_received()
+            and time.monotonic() - self._pinged_at >= _PING_INTERVAL_SEC
+        )
+
+    def _connection_lost(self) -> bool:
+        lost_since = time.monotonic() - _LOST_AFTER_SEC
+        if self._heard_at > lost_since:
+            return False
+        send_started_at = self._send_started_at
+        return (send_started_at is not None and send_started_at < lost_since) or (
+            self._pinged_at < lost_since and not self._pong_received()
+        )
 
     @staticmethod
     def _build_connection_closed_error(

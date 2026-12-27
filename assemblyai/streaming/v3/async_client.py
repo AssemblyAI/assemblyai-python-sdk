@@ -2,6 +2,7 @@ import asyncio
 import collections.abc
 import inspect
 import logging
+import time
 from typing import (
     Any,
     AsyncIterable,
@@ -40,11 +41,13 @@ except ImportError:  # pragma: no cover - exercised on websockets <13 only
     )
 
 from ._base import (
+    _CLOSE_WAIT_SEC,
     _as_bytes_chunk,
     _BaseStreamingClient,
     _build_headers,
     _build_http_base_url,
     _build_uri,
+    _connection_lost_error,
     _dump_model,
     _dump_model_json,
     _emit_param_warnings,
@@ -92,7 +95,11 @@ def websocket_connect_async(
     ``connect_timeout`` so the library's default does not cap it.
     """
     return _ws_connect(
-        uri, open_timeout=open_timeout, **{_WS_HEADER_KW: additional_headers}
+        uri,
+        open_timeout=open_timeout,
+        # The write task sends the pings.
+        ping_interval=None,
+        **{_WS_HEADER_KW: additional_headers},
     )
 
 
@@ -300,9 +307,19 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
         if not self._websocket:
             return
         try:
-            await self._websocket.close()
+            # `close()` waits for the send buffer to drain, which it never does
+            # on a dead network, before the timeout of its own starts.
+            await asyncio.wait_for(self._websocket.close(), timeout=_CLOSE_WAIT_SEC)
+        except asyncio.TimeoutError:
+            self._drop_connection()
         except (OSError, websockets.exceptions.WebSocketException) as exc:
             logger.debug("Error closing websocket: %s", exc)
+
+    def _drop_connection(self) -> None:
+        """End the connection without a closing handshake."""
+        transport = getattr(self._websocket, "transport", None)
+        if transport is not None:
+            transport.abort()
 
     async def stream(
         self,
@@ -388,7 +405,7 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
             except asyncio.TimeoutError:
                 if self._stop_event.is_set():
                     return
-                continue
+                data = b""
 
             # TerminateSession bypasses the stop gate so disconnect(terminate=True)
             # can always send it, even when stop is set between put() and the
@@ -396,17 +413,17 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
             is_terminate = isinstance(data, TerminateSession)
             if not is_terminate and self._stop_event.is_set():
                 return
-            if data == b"":
-                # The server ends the session on an empty audio frame.
-                continue
+
+            frame: Union[bytes, str]
+            if isinstance(data, bytes):
+                frame = data
+            elif isinstance(data, BaseModel):
+                frame = _dump_model_json(data)
+            else:
+                raise ValueError(f"Attempted to send invalid message: {type(data)}")
 
             try:
-                if isinstance(data, bytes):
-                    await self._websocket.send(data)
-                elif isinstance(data, BaseModel):
-                    await self._websocket.send(_dump_model_json(data))
-                else:
-                    raise ValueError(f"Attempted to send invalid message: {type(data)}")
+                await self._send(frame)
             except websockets.exceptions.ConnectionClosed as exc:
                 # While the read task is still reading, leave the close to it:
                 # ``recv()`` returns the frames received before the close (a
@@ -428,6 +445,23 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
             if is_terminate:
                 return
 
+    async def _send(self, frame: Union[bytes, str]) -> None:
+        """Send ``frame``, after a ping if one is due.
+
+        An empty ``frame`` is not sent: the server ends the session on it.
+        """
+        if not self._websocket:
+            raise ValueError("Not connected to the WebSocket server")
+        self._send_started_at = time.monotonic()
+        try:
+            if self._ping_due():
+                self._pinged_at = time.monotonic()
+                self._pong_received = (await self._websocket.ping()).done
+            if frame:
+                await self._websocket.send(frame)
+        finally:
+            self._send_started_at = None
+
     async def _read_loop(self) -> None:
         # ``_read_loop`` is only ``create_task``ed inside ``connect()`` after
         # ``_stop_event`` is initialized. ``if`` (not ``assert``) so it
@@ -444,11 +478,18 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
                 return
 
             try:
-                message_data = await self._websocket.recv()
+                message_data = await asyncio.wait_for(self._websocket.recv(), timeout=1)
+            except asyncio.TimeoutError:
+                if self._connection_lost():
+                    self._drop_connection()
+                    await self._report_connection_closed(_connection_lost_error())
+                    return
+                continue
             except websockets.exceptions.ConnectionClosed as exc:
                 await self._report_connection_closed(exc)
                 return
 
+            self._heard_at = time.monotonic()
             message = self._read_event(message_data)
 
             if isinstance(message, ErrorEvent):
