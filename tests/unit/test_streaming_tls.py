@@ -382,7 +382,9 @@ async def test_async_client_connect_passes_the_shared_context_for_wss_only(
         calls.append(kwargs)
         raise OSError("stop here")
 
-    mocker.patch("assemblyai.streaming.v3.async_client._ws_async_connect", new=fake_connect)
+    mocker.patch(
+        "assemblyai.streaming.v3.async_client._ws_async_connect", new=fake_connect
+    )
     client = AsyncStreamingClient(
         StreamingClientOptions(
             api_key="test", api_host=api_host, max_connection_retries=0
