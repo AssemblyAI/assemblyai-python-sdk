@@ -22,6 +22,9 @@ MAX_GENERATE_CHARS = 2000
 # Audio frames queued for pulling before the oldest is dropped, on a connection
 # whose audio nobody reads: about 160 s at the API's ~80 ms per frame.
 PULL_QUEUE_FRAMES = 2000
+# Seconds without a frame either way after which the API closes a session that
+# sets no `inactivity_timeout`.
+INACTIVITY_TIMEOUT = 120
 
 # An item `audio()` reads: (kind, flush_id or cancel id, payload). `audio`
 # items carry a request's audio; the markers `done` and `cancelled` end a

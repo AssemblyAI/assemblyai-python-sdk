@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from ... import _audio
 from ... import client as _client
 from .._base_ws import (
+    INACTIVITY_TIMEOUT,
     PULL_QUEUE_FRAMES,
     PullBuffer,
     PullItem,
@@ -177,8 +178,10 @@ class TTSSession:
         # Requests up to this flush_id were dropped by a Cancel (-1: none).
         self._cancelled_before = -1
         self._drop_warned = False
-        # `time.monotonic()` when the last frame of the API was taken in.
+        # `time.monotonic()` when the last frame of the API was taken in, and
+        # when the last frame was sent.
         self._heard_at = 0.0
+        self._sent_at = time.monotonic()
         self.begin = None
         self.termination = None
         self.error = None
@@ -361,8 +364,10 @@ class TTSSession:
     def keep_alive(self) -> None:
         """
         Restarts the API's idle timer. Send one at least once per
-        `inactivity_timeout` while the session waits, which includes the
-        time already received audio takes to play.
+        `inactivity_timeout` while the session waits, which includes the time
+        audio that the app has buffered takes to play. While an `audio()`
+        iteration or an `Audio` handler still takes audio, the session sends
+        it on its own.
         """
 
         self._send({"type": "KeepAlive"})
@@ -438,6 +443,7 @@ class TTSSession:
             kind, ident, payload = item
             if kind == "audio":
                 if ident == flush_id:
+                    self._stay_active()
                     yield payload
             elif kind == "done":
                 if ident == flush_id:
@@ -463,6 +469,24 @@ class TTSSession:
             if wait <= 0:
                 return
             self._stopped.wait(wait)
+
+    def _stay_active(self) -> None:
+        """
+        Sends a `KeepAlive` when half of the API's idle time has passed since
+        the last frame sent. Called for each piece of audio the app takes: the
+        last of them can play minutes after the API has sent it.
+        """
+
+        ws = self._ws
+        idle_time = self._inactivity_timeout or INACTIVITY_TIMEOUT
+        if ws is None or time.monotonic() - self._sent_at < idle_time / 2:
+            return
+        self._sent_at = time.monotonic()
+        try:
+            with self._send_lock:
+                ws.send(json.dumps({"type": "KeepAlive"}))
+        except Exception:  # the reader reports a connection that was lost
+            pass
 
     def _surfaced(self) -> TTSError:
         """The session's error, marked as raised to the caller."""
@@ -516,6 +540,7 @@ class TTSSession:
                 raise RuntimeError(
                     "the session is not open: use `with` / `async with`, or connect()"
                 )
+            self._sent_at = time.monotonic()
             try:
                 ws.send(json.dumps(frame))
                 return
@@ -628,6 +653,8 @@ class TTSSession:
         elif kind == "Audio":
             if TTSEvents.Audio.value not in self._handlers:
                 self._put(("audio", event.flush_id, event.audio))
+            else:
+                self._stay_active()
         elif kind == "FlushDone":
             self._put(("done", event.flush_id, None))
         elif kind == "Cancelled":

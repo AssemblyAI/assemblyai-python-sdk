@@ -993,6 +993,38 @@ def test_leaving_the_block_gives_up_on_a_silent_api(server):
     assert time.monotonic() - started < 2
 
 
+@pytest.mark.parametrize("pushed", [False, True], ids=["audio()", "handler"])
+def test_a_session_whose_audio_still_plays_does_not_go_idle(server, mocker, pushed):
+    mocker.patch("assemblyai.tts.v1.session.INACTIVITY_TIMEOUT", 0.2)
+    server.answer_flush = False
+    done = threading.Event()
+
+    def play(_: Any) -> None:
+        time.sleep(0.04)
+
+    def kinds() -> List[str]:
+        return [frame["type"] for frame in server.sent]
+
+    with aai.TTSSession() as session:
+        if pushed:
+            session.on(aai.TTSEvents.Audio, play)
+        session.on(aai.TTSEvents.FlushDone, lambda event: done.set())
+        flush_id = session.flush()
+        for _ in range(10):  # all there at once, 0.4 s to play
+            server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        server.push({"type": "FlushDone", "flush_id": 0, "audio_duration_ms": 800})
+        if not pushed:
+            for chunk in session.audio(flush_id):
+                play(chunk)
+        assert done.wait(5)
+        assert kinds().count("KeepAlive") >= 2
+
+        # an app that takes no more audio lets the session go idle
+        sent = kinds()
+        time.sleep(0.3)
+        assert kinds() == sent
+
+
 def test_wrong_config_type_is_a_type_error():
     with pytest.raises(TypeError):
         aai.TTSSession(config=aai.DictationConfig())  # type: ignore[arg-type]

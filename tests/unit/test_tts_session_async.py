@@ -351,6 +351,40 @@ async def test_leaving_the_block_waits_while_audio_still_arrives(server):
     assert session.termination is not None
 
 
+@pytest.mark.parametrize("pushed", [False, True], ids=["audio()", "handler"])
+async def test_a_session_whose_audio_still_plays_does_not_go_idle(
+    server, mocker, pushed
+):
+    mocker.patch("assemblyai.tts.v1.async_session.INACTIVITY_TIMEOUT", 0.2)
+    server.answer_flush = False
+    done = asyncio.Event()
+
+    async def play(_: Any) -> None:
+        await asyncio.sleep(0.04)
+
+    def kinds() -> List[str]:
+        return [frame["type"] for frame in server.sent]
+
+    async with aai.AsyncTTSSession() as session:
+        if pushed:
+            session.on(aai.TTSEvents.Audio, play)
+        session.on(aai.TTSEvents.FlushDone, lambda event: done.set())
+        flush_id = await session.flush()
+        for _ in range(10):  # all there at once, 0.4 s to play
+            server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        server.push({"type": "FlushDone", "flush_id": 0, "audio_duration_ms": 800})
+        if not pushed:
+            async for chunk in session.audio(flush_id):
+                await play(chunk)
+        await asyncio.wait_for(done.wait(), 5)
+        assert kinds().count("KeepAlive") >= 2
+
+        # an app that takes no more audio lets the session go idle
+        sent = kinds()
+        await asyncio.sleep(0.3)
+        assert kinds() == sent
+
+
 async def test_handlers_may_be_coroutines(server):
     received = []
 
