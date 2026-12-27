@@ -49,6 +49,32 @@ def test_upload_file_succeeds(httpx_mock: HTTPXMock):
     assert audio_url == expected_upload_url
 
 
+@pytest.mark.parametrize("kind", [bytes, bytearray])
+def test_upload_file_sends_bytes_in_chunks(kind):
+    """
+    Tests that raw bytes are sent in several writes: `http_timeout` limits each
+    write, so a single one would have to finish the whole upload in time.
+    """
+
+    audio = os.urandom(150 * 1024)
+    requests = []
+    chunks = []
+
+    class Transport(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            chunks.extend(request.stream)
+            return httpx.Response(200, json={"upload_url": "https://example.org/a.wav"})
+
+    with httpx.Client(base_url="https://example.org", transport=Transport()) as client:
+        url = aai.api.upload_file(client, kind(audio))
+
+    assert url == "https://example.org/a.wav"
+    assert b"".join(chunks) == audio
+    assert [len(chunk) for chunk in chunks] == [64 * 1024, 64 * 1024, 22 * 1024]
+    assert requests[0].headers["content-length"] == str(len(audio))
+
+
 def test_upload_file_fails(httpx_mock: HTTPXMock):
     """
     Tests whether the submission of a file fails.

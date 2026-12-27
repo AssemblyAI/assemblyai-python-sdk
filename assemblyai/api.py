@@ -1,3 +1,4 @@
+import io
 from typing import BinaryIO, Union
 
 import httpx
@@ -37,6 +38,11 @@ def upload_file(
 
     Returns: The URL of the uploaded audio file.
     """
+
+    if isinstance(audio_file, (bytes, bytearray)):
+        # httpx sends `bytes` with a single write, which has to finish within
+        # `http_timeout`. It sends a file in pieces, each with its own timeout.
+        audio_file = io.BytesIO(audio_file)
 
     response = client.post(
         ENDPOINT_UPLOAD,

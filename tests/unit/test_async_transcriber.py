@@ -67,10 +67,7 @@ def _mock_submit(httpx_mock: HTTPXMock, response: dict) -> None:
 
 
 async def _drain(content) -> bytes:
-    """Collects an upload body, which is either bytes or an async iterable."""
-
-    if isinstance(content, bytes):
-        return content
+    """Collects an upload body."""
 
     return b"".join([chunk async for chunk in content])
 
@@ -222,23 +219,28 @@ async def test_submit_raises_on_http_error(httpx_mock: HTTPXMock):
     assert "something went wrong" in str(exc_info.value)
 
 
-async def test_upload_file_from_bytes(httpx_mock: HTTPXMock):
-    # Given a mocked upload endpoint
-    audio = os.urandom(64)
-    httpx_mock.add_response(
-        url=UPLOAD_URL,
-        method="POST",
-        status_code=httpx.codes.OK,
-        json={"upload_url": "https://example.org/uploaded.wav"},
-        match_content=audio,
-    )
+async def test_upload_file_from_bytes():
+    # Given an upload endpoint
+    audio = os.urandom(150 * 1024)
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"upload_url": "https://example.org/a.wav"})
 
     # When uploading raw bytes
-    async with aai.AsyncTranscriber() as transcriber:
-        upload_url = await transcriber.upload_file(audio)
+    async with aai.AsyncClient(api_key="test") as client:
+        await client.http_client.aclose()
+        client._http_client = httpx.AsyncClient(
+            base_url="https://example.org", transport=httpx.MockTransport(handler)
+        )
+        upload_url = await aai.AsyncTranscriber(client=client).upload_file(audio)
 
-    # Then the audio is posted verbatim
-    assert upload_url == "https://example.org/uploaded.wav"
+    # Then the audio is posted verbatim, with its length
+    assert upload_url == "https://example.org/a.wav"
+    assert requests[0].content == audio
+    assert requests[0].headers["content-length"] == str(len(audio))
+    assert "transfer-encoding" not in requests[0].headers
 
 
 async def test_upload_file_from_path_streams_with_content_length(
@@ -331,16 +333,35 @@ async def test_upload_file_from_pathlike(httpx_mock: HTTPXMock, tmp_path):
     assert request.headers["content-length"] == str(len(audio))
 
 
-async def test_upload_request_sends_bytes_unchanged():
-    # Given raw audio bytes
-    audio = os.urandom(64)
+@pytest.mark.parametrize("kind", [bytes, bytearray])
+async def test_upload_request_sends_bytes_in_chunks(kind):
+    # Given raw audio larger than one chunk
+    audio = os.urandom(150 * 1024)
 
     # When building the upload body
+    content, headers = _upload_request(kind(audio))
+    chunks = [chunk async for chunk in content]
+
+    # Then it is sent unchanged, in several writes: `http_timeout` limits each
+    # write, so a single one would have to finish the whole upload in time
+    assert b"".join(chunks) == audio
+    assert [len(chunk) for chunk in chunks] == [64 * 1024, 64 * 1024, 22 * 1024]
+    assert headers == {"Content-Length": str(len(audio))}
+
+
+async def test_upload_request_sends_a_bytearray_as_it_was():
+    # Given a buffer the caller fills again while the upload runs
+    audio = bytearray(os.urandom(150 * 1024))
+    expected = bytes(audio)
     content, headers = _upload_request(audio)
 
-    # Then httpx receives the bytes and derives Content-Length itself
-    assert await _drain(content) == audio
-    assert headers == {}
+    # When it changes after the upload has started
+    first = await content.__anext__()
+    audio.clear()
+
+    # Then the audio from before the change is sent
+    assert first + await _drain(content) == expected
+    assert headers == {"Content-Length": str(len(expected))}
 
 
 async def test_upload_request_streams_a_path(tmp_path):
