@@ -1,3 +1,4 @@
+import functools
 import inspect
 import logging
 import queue
@@ -26,7 +27,7 @@ from ._base import (
     _user_agent,
     _warn_connect_only_session_params,
 )
-from ._tls import _create_tls_context
+from ._tls import _shared_tls_context
 from .models import (
     ErrorEvent,
     EventMessage,
@@ -56,11 +57,11 @@ _WS_SSL_KW = (
 def websocket_connect(uri: str, **kwargs: Any) -> ClientConnection:
     """Open a sync websocket connection with ``websockets.sync.client.connect``.
 
-    ``wss://`` URIs use the context from ``_create_tls_context()``. Module-level
+    ``wss://`` URIs use the context from ``_shared_tls_context()``. Module-level
     indirection so tests can patch a single attribute.
     """
     if urlsplit(uri).scheme == "wss":
-        kwargs[_WS_SSL_KW] = _create_tls_context()
+        kwargs[_WS_SSL_KW] = _shared_tls_context()
     return _ws_sync_connect(uri, **kwargs)
 
 
@@ -449,10 +450,14 @@ class _HTTPClient:
         if api_key:
             headers["Authorization"] = api_key
 
-        self._http_client = httpx.Client(
-            base_url=_build_http_base_url(api_host),
-            headers=headers,
-        )
+        self._base_url = _build_http_base_url(api_host)
+        self._headers = headers
+
+    @functools.cached_property
+    def _http_client(self) -> httpx.Client:
+        """Created on first use: only temporary tokens need it, and creating it
+        loads and parses the trusted CA certificates."""
+        return httpx.Client(base_url=self._base_url, headers=self._headers)
 
     def create_temporary_token(
         self,
