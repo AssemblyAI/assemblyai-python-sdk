@@ -57,6 +57,10 @@ _WS_SETTINGS: Dict[str, Any] = {
         ("close_timeout", _CLOSE_WAIT_SEC),
         # The write thread sends the pings.
         ("ping_interval", None),
+        # By default websockets stops reading the connection while 16 messages
+        # wait for ``recv()``. The server's pings would then stay unanswered
+        # while an event handler is busy.
+        ("max_queue", None),
     )
     if name in inspect.signature(_ws_sync_connect).parameters
 }

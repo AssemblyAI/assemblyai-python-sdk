@@ -100,6 +100,10 @@ def websocket_connect_async(
         open_timeout=open_timeout,
         # The write task sends the pings.
         ping_interval=None,
+        # By default websockets stops reading the connection while 16 messages
+        # wait for ``recv()``. The server's pings would then stay unanswered
+        # while an event handler is awaited.
+        max_queue=None,
         **{_WS_HEADER_KW: additional_headers},
     )
 
