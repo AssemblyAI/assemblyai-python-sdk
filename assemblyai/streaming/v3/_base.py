@@ -461,4 +461,7 @@ class _BaseStreamingClient:
             else:
                 message = reason or f"Connection closed (code={error.code})"
             return RealTimeError(message=message, code=error.code, reason=reason)
-        return RealTimeError(message=f"Connection failed: {error}")
+        # A timeout raised by asyncio has no text of its own.
+        return RealTimeError(
+            message=f"Connection failed: {str(error) or type(error).__name__}"
+        )

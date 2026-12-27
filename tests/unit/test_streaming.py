@@ -90,7 +90,7 @@ def test_client_connect(mocker: MockFixture):
     assert actual_additional_headers["AssemblyAI-Version"] == "2025-05-12"
     assert "AssemblyAI/1.0" in actual_additional_headers["User-Agent"]
 
-    assert actual_open_timeout == 1.0
+    assert actual_open_timeout == 3.0
 
 
 def test_client_connect_with_token(mocker: MockFixture):
@@ -132,7 +132,7 @@ def test_client_connect_with_token(mocker: MockFixture):
     assert actual_additional_headers["AssemblyAI-Version"] == "2025-05-12"
     assert "AssemblyAI/1.0" in actual_additional_headers["User-Agent"]
 
-    assert actual_open_timeout == 1.0
+    assert actual_open_timeout == 3.0
 
 
 def test_client_connect_all_parameters(mocker: MockFixture):
@@ -182,7 +182,7 @@ def test_client_connect_all_parameters(mocker: MockFixture):
     assert actual_additional_headers["AssemblyAI-Version"] == "2025-05-12"
     assert "AssemblyAI/1.0" in actual_additional_headers["User-Agent"]
 
-    assert actual_open_timeout == 1.0
+    assert actual_open_timeout == 3.0
 
 
 def test_client_connect_with_redact_pii(mocker: MockFixture):
@@ -942,7 +942,7 @@ def test_client_connect_with_webhook(mocker: MockFixture):
 
     assert actual_url == f"wss://api.example.com/v3/ws?{urlencode(expected_params)}"
     assert actual_additional_headers["Authorization"] == "test"
-    assert actual_open_timeout == 1.0
+    assert actual_open_timeout == 3.0
 
 
 def test_client_connect_with_u3_pro_and_prompt(mocker: MockFixture):
@@ -992,7 +992,7 @@ def test_client_connect_with_u3_pro_and_prompt(mocker: MockFixture):
     assert actual_additional_headers["AssemblyAI-Version"] == "2025-05-12"
     assert "AssemblyAI/1.0" in actual_additional_headers["User-Agent"]
 
-    assert actual_open_timeout == 1.0
+    assert actual_open_timeout == 3.0
 
 
 def test_client_connect_with_speaker_labels(mocker: MockFixture):

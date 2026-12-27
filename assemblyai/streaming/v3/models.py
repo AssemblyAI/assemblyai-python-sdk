@@ -488,8 +488,9 @@ class RealTimeTranscriberOptions(BaseModel):
     api_key: Optional[str] = None
     token: Optional[str] = None
     # Seconds to wait for the WebSocket handshake to complete before treating
-    # the attempt as failed. Must be positive.
-    connect_timeout: float = Field(default=1.0, gt=0)
+    # the attempt as failed. Must be positive. The handshake takes three network
+    # round trips or more (TCP, TLS, HTTP), so allow for the farthest caller.
+    connect_timeout: float = Field(default=3.0, gt=0)
     # Additional handshake attempts after the first one fails on a transient
     # error (timeout, network drop). 0 disables retries. HTTP-level rejections
     # (auth, quota, bad request) are never retried. Must be non-negative.

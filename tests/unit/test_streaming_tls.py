@@ -333,7 +333,7 @@ def test_client_connect_passes_tls_context_for_wss(mocker: MockFixture):
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname is True
     assert kwargs["additional_headers"]["Authorization"] == "test"
-    assert kwargs["open_timeout"] == 1.0
+    assert kwargs["open_timeout"] == 3.0
 
 
 def test_client_connect_passes_no_tls_context_for_ws(mocker: MockFixture):
