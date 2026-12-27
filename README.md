@@ -2072,7 +2072,7 @@ client.disconnect(terminate=True)
 
 **Resolving unknown channels.** A word is `"unknown"` when no channel was clearly dominant in its window — silence, or two channels too close to call (the top must beat the runner-up by `dominance_ratio`, default 4). `ChannelAttributionOptions.resolve_unknown_channels_method` back-fills these:
 
-- `"window"` (default) — from the dominant non-`"unknown"` channel among ±`resolution_window_words` neighbor words.
+- `"window"` (default) — from the dominant channel among the ±`resolution_window_words` neighbors attributed directly by VAD. Back-filled words do not vote on other words.
 - `"speaker-history"` — from the speaker's session-wide channel evidence (requires `speaker_labels`).
 - `"none"` — leave `"unknown"` as-is.
 

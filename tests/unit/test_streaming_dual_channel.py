@@ -235,6 +235,46 @@ def test_resolve_unknown_by_window_leaves_isolated_unknown():
     assert turn.words[0].channel == UNKNOWN_CHANNEL
 
 
+@pytest.mark.parametrize("gap", [3, 5])
+def test_resolve_unknown_by_window_does_not_reuse_inferred_channels(gap):
+    # The middle word has either a tie (gap=3) or no direct evidence (gap=5).
+    # Both sides should resolve equally far, regardless of traversal order.
+    turn = _turn([_word(i * 100, i * 100 + 80) for i in range(gap + 2)])
+    turn.words[0].channel = "mic"
+    for word in turn.words[1:-1]:
+        word.channel = UNKNOWN_CHANNEL
+    turn.words[-1].channel = "system"
+
+    resolve_unknown_channels_by_window(turn, resolution_window_words=2)
+
+    middle = len(turn.words) // 2
+    expected = ["mic"] * middle + [UNKNOWN_CHANNEL] + ["system"] * middle
+    assert [word.channel for word in turn.words] == expected
+    assert not turn.words[middle].channel_resolved
+    assert turn.channel == UNKNOWN_CHANNEL
+
+
+def test_resolve_unknown_by_window_uses_new_direct_evidence():
+    tl = VadTimeline(30_000)
+    tl.push_frame(_active_frame("mic", 20))
+    turn = _turn([_word(0, 80), _word(100, 180), _word(200, 280)])
+    attribute_turn(turn, tl, dominance_ratio=4.0)
+    resolve_unknown_channels_by_window(turn, resolution_window_words=1)
+    assert turn.words[1].channel_resolved is True
+
+    # A second pass alone cannot extend the original observation any further.
+    resolve_unknown_channels_by_window(turn, resolution_window_words=1)
+    assert turn.words[2].channel == UNKNOWN_CHANNEL
+
+    # The middle word now has direct evidence and can inform its neighbor.
+    tl.push_frame(_active_frame("system", 120))
+    attribute_turn(turn, tl, dominance_ratio=4.0)
+    resolve_unknown_channels_by_window(turn, resolution_window_words=1)
+    assert [w.channel for w in turn.words] == ["mic", "system", "system"]
+    assert not turn.words[1].channel_resolved
+    assert turn.words[2].channel_resolved is True
+
+
 def test_resolve_unknown_by_speaker_history():
     tl = VadTimeline(30_000)
     # Speaker A clearly on mic during 0-100ms.
