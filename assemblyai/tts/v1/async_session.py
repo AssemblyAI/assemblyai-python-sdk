@@ -329,6 +329,7 @@ class AsyncTTSSession:
                 "or speak() only without one"
             )
         connection = self._queue  # this connection's; a reconnect makes a new one
+        connection.read = True
         while True:
             if self._queue is not connection:
                 return
@@ -391,16 +392,16 @@ class AsyncTTSSession:
             )
 
     def _put(self, item: PullItem) -> None:
-        """Queues an item for `audio()`; past the cap the oldest audio drops."""
+        """Queues an item for `audio()`; see `PullBuffer` for what is dropped."""
 
         dropped = self._queue.append(item)
         self._queue_ready.set()
         if dropped and not self._drop_warned:
             self._drop_warned = True
             logger.warning(
-                "AsyncTTSSession: over %d audio frames are waiting to be read, so the "
-                "oldest are being dropped; read audio() as fast as the audio "
-                "arrives, or register an Audio handler",
+                "AsyncTTSSession: over %d audio frames are waiting and nothing reads "
+                "them, so the oldest are being dropped; read them with speak() "
+                "or audio(), or register an Audio handler",
                 self._queue.max_audio,
             )
 

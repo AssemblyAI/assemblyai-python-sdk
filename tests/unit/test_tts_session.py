@@ -697,6 +697,23 @@ def test_an_overflow_drops_audio_but_never_the_end_of_a_request(server, mocker, 
     assert "oldest are being dropped" in caplog.text
 
 
+def test_audio_that_is_being_read_is_never_dropped(server, mocker):
+    mocker.patch("assemblyai.tts.v1.session.PULL_QUEUE_FRAMES", 6)
+    server.answer_flush = False
+    done = threading.Event()
+    with aai.TTSSession() as session:
+        session.on(aai.TTSEvents.FlushDone, lambda event: done.set())
+        player = session.audio(session.flush())
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        next(player)  # plays this piece while the rest arrives
+        for _ in range(20):
+            server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        server.push({"type": "FlushDone", "flush_id": 0, "audio_duration_ms": 1680})
+        assert done.wait(5)
+
+        assert len(_drain(player)) == 20
+
+
 def test_an_audio_handler_receives_the_frames_instead_of_the_queue(server):
     received = []
     done = []

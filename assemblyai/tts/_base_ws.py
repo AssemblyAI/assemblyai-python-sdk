@@ -19,9 +19,8 @@ WS_PATH = "/v1/ws"
 # Characters a single `Generate` frame may carry (Unicode code points) when
 # `Begin` does not report the limit in force.
 MAX_GENERATE_CHARS = 2000
-# Audio frames queued for pulling before the oldest is dropped: about 160 s
-# at the API's ~80 ms per frame. Bounds memory when audio is not read, or is
-# read more slowly than it arrives.
+# Audio frames queued for pulling before the oldest is dropped, on a connection
+# whose audio nobody reads: about 160 s at the API's ~80 ms per frame.
 PULL_QUEUE_FRAMES = 2000
 
 # An item `audio()` reads: (kind, flush_id or cancel id, payload). `audio`
@@ -35,11 +34,14 @@ class PullBuffer:
     The items `audio()` reads, in arrival order.
 
     Markers are always kept, since an `audio()` iteration ends only at one.
-    Past `max_audio` audio frames, the oldest audio frame is dropped.
+    Past `max_audio` audio frames, the oldest audio frame is dropped, but only
+    until an `audio()` iteration has started: an app that plays the audio as
+    it reads it falls behind the API, which sends it several times faster.
     """
 
     def __init__(self, max_audio: int) -> None:
         self.max_audio = max_audio
+        self.read = False  # an `audio()` iteration has started
         self._items: Deque[PullItem] = deque()
         self._audio = 0
 
@@ -53,7 +55,7 @@ class PullBuffer:
         if item[0] != "audio":
             return False
         self._audio += 1
-        if self._audio <= self.max_audio:
+        if self.read or self._audio <= self.max_audio:
             return False
         for index, queued in enumerate(self._items):
             if queued[0] == "audio":

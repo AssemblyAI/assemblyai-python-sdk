@@ -395,8 +395,11 @@ class TTSSession:
         Without `flush_id`, the request being written now: a thread can read
         it while `generate()` is still sending text, since audio starts
         before `flush()`. Requests are served in order, so read them in
-        order. Audio is queued for pulling only while no `TTSEvents.Audio`
-        handler is registered.
+        order. An iteration may take its time, such as to play each piece:
+        the rest of the audio waits for it, about 48 KB per second of 24 kHz
+        PCM. Only while nothing has read the connection is the oldest audio
+        dropped, past about 160 seconds of it. Audio is queued for pulling
+        only while no `TTSEvents.Audio` handler is registered.
 
         Raises:
             TTSError: if the session fails before the request completes.
@@ -417,6 +420,7 @@ class TTSSession:
                 "or speak() only without one"
             )
         connection = self._queue  # this connection's; a reconnect makes a new one
+        connection.read = True
         while True:
             if self._queue is not connection:
                 return
@@ -479,7 +483,7 @@ class TTSSession:
             )
 
     def _put(self, item: PullItem) -> None:
-        """Queues an item for `audio()`; past the cap the oldest audio drops."""
+        """Queues an item for `audio()`; see `PullBuffer` for what is dropped."""
 
         with self._queue_ready:
             dropped = self._queue.append(item)
@@ -487,9 +491,9 @@ class TTSSession:
         if dropped and not self._drop_warned:
             self._drop_warned = True
             logger.warning(
-                "TTSSession: over %d audio frames are waiting to be read, so the "
-                "oldest are being dropped; read audio() as fast as the audio "
-                "arrives, or register an Audio handler",
+                "TTSSession: over %d audio frames are waiting and nothing reads "
+                "them, so the oldest are being dropped; read them with speak() "
+                "or audio(), or register an Audio handler",
                 self._queue.max_audio,
             )
 
