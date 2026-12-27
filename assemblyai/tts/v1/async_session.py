@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import time
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Union
 from urllib.parse import urlsplit
 
@@ -121,6 +122,8 @@ class AsyncTTSSession:
         self._cancel_ids: List[int] = []
         self._cancelled_before = -1
         self._drop_warned = False
+        # `time.monotonic()` when the last frame of the API was taken in.
+        self._heard_at = 0.0
         self.begin: Optional[TTSBeginEvent] = None
         self.termination: Optional[TTSTerminationEvent] = None
         self.error: Optional[TTSError] = None
@@ -217,7 +220,7 @@ class AsyncTTSSession:
                         self._stopped.wait(), timeout=self._terminate_timeout
                     )
                 except asyncio.TimeoutError:
-                    pass
+                    await self._wait_while_frames_come()
         finally:
             await self.close()
         return self.termination
@@ -357,6 +360,18 @@ class AsyncTTSSession:
                     raise self._surfaced()
                 return
 
+    async def _wait_while_frames_come(self) -> None:
+        """See `TTSSession._wait_while_frames_come`."""
+
+        while not self._stopped.is_set():
+            wait = self._heard_at + self._terminate_timeout - time.monotonic()
+            if wait <= 0:
+                return
+            try:
+                await asyncio.wait_for(self._stopped.wait(), timeout=wait)
+            except asyncio.TimeoutError:
+                pass
+
     def _surfaced(self) -> TTSError:
         """The session's error, marked as raised to the caller."""
 
@@ -479,6 +494,7 @@ class AsyncTTSSession:
             if isinstance(raw, Exception):  # the connection ended
                 await self._on_closed(raw)
                 return
+            self._heard_at = time.monotonic()
             if isinstance(raw, bytes):
                 continue
             try:

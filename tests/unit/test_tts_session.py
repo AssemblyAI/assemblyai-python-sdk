@@ -105,6 +105,7 @@ class _FakeServer:
         self.text = ""
         self.flush_id = 0
         self.answer_flush = answer_flush
+        self.answer_terminate = True
         self.generate_delay = 0.0
         self.closing: Optional[List[Any]] = None
         if begin is not None:
@@ -150,8 +151,9 @@ class _FakeServer:
             self.text = ""
             self.push({"type": "Cancelled", "audio_duration_seconds": 0.1})
         elif kind == "Terminate":
-            self.push(_TERMINATION)
-            self.push(_closed_ok())
+            if self.answer_terminate:
+                self.push(_TERMINATION)
+                self.push(_closed_ok())
 
     def recv(self, timeout: Optional[float] = None) -> str:
         try:
@@ -941,6 +943,37 @@ def test_close_inside_a_handler_takes_the_audio_on_its_way_off_the_socket(server
     assert _wait_until(lambda: bool(left_on_the_socket))
     assert left_on_the_socket == [0]
     assert len(heard) == 1
+
+
+def test_leaving_the_block_waits_while_audio_still_arrives(server):
+    # the audio of the text takes longer than `terminate_timeout`
+    def speak_slowly() -> None:
+        for _ in range(8):
+            time.sleep(0.1)
+            server.push({"type": "Audio", "audio": "QQ==", "flush_id": 0})
+        server.push(_TERMINATION)
+        server.push(_closed_ok())
+
+    server.answer_flush = server.answer_terminate = False
+    speaking = threading.Thread(target=speak_slowly)
+    heard: List[bytes] = []
+    with aai.TTSSession(terminate_timeout=0.4) as session:
+        session.on(aai.TTSEvents.Audio, lambda event: heard.append(event.audio))
+        session.flush()
+        time.sleep(0.5)  # a pause before the block ends does not count
+        speaking.start()
+    speaking.join()
+    assert heard == [b"A"] * 8
+    assert session.termination is not None
+
+
+def test_leaving_the_block_gives_up_on_a_silent_api(server):
+    server.answer_terminate = False
+    session = aai.TTSSession(terminate_timeout=0.2)
+    session.connect()
+    started = time.monotonic()
+    assert session.terminate() is None
+    assert time.monotonic() - started < 2
 
 
 def test_wrong_config_type_is_a_type_error():

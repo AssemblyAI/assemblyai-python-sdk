@@ -2,6 +2,7 @@ import json
 import logging
 import queue
 import threading
+import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Union
 from urllib.parse import urlsplit
 
@@ -130,7 +131,8 @@ class TTSSession:
                 after which the API closes the session; `None` keeps the
                 API's 120 s.
             connect_timeout: Seconds to wait for the handshake and `Begin`.
-            terminate_timeout: Seconds to wait for `Termination` on exit.
+            terminate_timeout: Seconds without a frame from the API after
+                which leaving the block stops waiting for `Termination`.
 
         Raises:
             TypeError: if `config` is not a `TTSConfig`.
@@ -175,6 +177,8 @@ class TTSSession:
         # Requests up to this flush_id were dropped by a Cancel (-1: none).
         self._cancelled_before = -1
         self._drop_warned = False
+        # `time.monotonic()` when the last frame of the API was taken in.
+        self._heard_at = 0.0
         self.begin = None
         self.termination = None
         self.error = None
@@ -257,8 +261,11 @@ class TTSSession:
         """
         Ends the session cleanly: `Terminate`, then wait for `Termination`.
 
-        Text sent and not flushed is spoken first. Returns the summary, or
-        `None` if the session had already ended or the wait timed out.
+        Text sent and not flushed is spoken first, and an `Audio` handler
+        gets all of the audio: the wait lasts as long as frames keep coming,
+        and ends `terminate_timeout` seconds after the last one. To leave
+        without the rest of the audio, `cancel()` first. Returns the summary,
+        or `None` if the session had already ended or the wait timed out.
 
         Raises:
             RuntimeError: from a session handler.
@@ -272,6 +279,7 @@ class TTSSession:
             except Exception:  # already closed
                 pass
             self._stopped.wait(self._terminate_timeout)
+            self._wait_while_frames_come()
         self.close()
         return self.termination
 
@@ -442,6 +450,16 @@ class TTSSession:
 
     # -- internals ---------------------------------------------------------------
 
+    def _wait_while_frames_come(self) -> None:
+        """Waits for the session to end, up to `terminate_timeout` seconds
+        after the last frame."""
+
+        while not self._stopped.is_set():
+            wait = self._heard_at + self._terminate_timeout - time.monotonic()
+            if wait <= 0:
+                return
+            self._stopped.wait(wait)
+
     def _surfaced(self) -> TTSError:
         """The session's error, marked as raised to the caller."""
 
@@ -562,6 +580,7 @@ class TTSSession:
             if isinstance(raw, Exception):  # the connection ended
                 self._on_closed(raw)
                 return
+            self._heard_at = time.monotonic()
             if isinstance(raw, bytes):
                 continue
             try:

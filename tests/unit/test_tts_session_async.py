@@ -330,6 +330,27 @@ async def test_close_leaves_no_task_behind(server):
     assert await _wait_until(lambda: asyncio.all_tasks() == before)
 
 
+async def test_leaving_the_block_waits_while_audio_still_arrives(server):
+    # the audio of the text takes longer than `terminate_timeout`
+    async def speak_slowly() -> None:
+        for _ in range(8):
+            await asyncio.sleep(0.1)
+            server.push({"type": "Audio", "audio": "QQ==", "flush_id": 0})
+        server.push(_TERMINATION)
+        server.push(ConnectionClosedOK(Close(1000, "Session ended"), None))
+
+    server.answer_flush = server.answer_terminate = False
+    heard: List[bytes] = []
+    async with aai.AsyncTTSSession(terminate_timeout=0.4) as session:
+        session.on(aai.TTSEvents.Audio, lambda event: heard.append(event.audio))
+        await session.flush()
+        await asyncio.sleep(0.5)  # a pause before the block ends does not count
+        speaking = asyncio.create_task(speak_slowly())
+    await speaking
+    assert heard == [b"A"] * 8
+    assert session.termination is not None
+
+
 async def test_handlers_may_be_coroutines(server):
     received = []
 
