@@ -476,11 +476,12 @@ class AsyncTTSSession:
 
     async def _closed_error(self, ws: Any, exc: Exception) -> Exception:
         """
-        What a send on a socket that closed raises: the session's error, once
-        the reader has taken in the frames that arrived before the close.
+        What a send on a socket that closed raises: the API's error, known to
+        the receiver or, once it has taken in the frames that arrived before
+        the close, to the reader.
         """
 
-        if asyncio.current_task() is not self._reader:
+        if self._failure is None and asyncio.current_task() is not self._reader:
             try:
                 await asyncio.wait_for(self._stopped.wait(), timeout=1)
             except asyncio.TimeoutError:
@@ -490,7 +491,10 @@ class AsyncTTSSession:
         code, reason = close_code_and_reason(exc)
         if self._ws is not ws or code == 1000:  # closed by close() or cleanly
             return RuntimeError("the session is not open")
-        return self._failure or error_from_close(code, reason)
+        error = self._failure or error_from_close(code, reason)
+        if error.request_id is None and self.begin is not None:
+            error.request_id = self.begin.id
+        return error
 
     async def _read_loop(self) -> None:
         try:

@@ -313,7 +313,11 @@ class TTSSession:
         if exc_type is not None:
             self.close()
             return
-        self.terminate()
+        try:
+            self.terminate()
+        except BaseException:  # such as Ctrl-C while the last audio still plays
+            self.close()
+            raise
         # A failure nothing in the block observed (push mode, or text sent
         # and never read) must not pass silently.
         if self.error is not None and not self._error_raised:
@@ -560,18 +564,22 @@ class TTSSession:
 
     def _closed_error(self, ws: Any, exc: Exception) -> Exception:
         """
-        What a send on a socket that closed raises: the session's error, once
-        the reader has taken in the frames that arrived before the close.
+        What a send on a socket that closed raises: the API's error, known to
+        the receiver or, once it has taken in the frames that arrived before
+        the close, to the reader.
         """
 
-        if threading.current_thread() is not self._reader:
+        if self._failure is None and threading.current_thread() is not self._reader:
             self._stopped.wait(1)
         if self.error is not None:
             return self._surfaced()
         code, reason = close_code_and_reason(exc)
         if self._ws is not ws or code == 1000:  # closed by close() or cleanly
             return RuntimeError("the session is not open")
-        return self._failure or error_from_close(code, reason)
+        error = self._failure or error_from_close(code, reason)
+        if error.request_id is None and self.begin is not None:
+            error.request_id = self.begin.id
+        return error
 
     def _read_loop(self) -> None:
         try:

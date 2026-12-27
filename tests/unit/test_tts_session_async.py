@@ -309,9 +309,16 @@ async def test_a_send_raises_the_apis_error_while_a_handler_still_plays(server):
         server.close_on_next_send(3010, _INPUT_RATE_EXCEEDED)
         with pytest.raises(aai.TTSError) as exc_info:
             await session.generate("Too much, too fast.")
+        server.close_on_next_send(3010)
+        # known now, so the next send does not wait for the handler
+        started = time.monotonic()
+        with pytest.raises(aai.TTSError):
+            await session.generate("Still too much.")
+        assert time.monotonic() - started < 0.5
         played.set()
     # leaving the block did not raise it again, and the handler got it once
     assert exc_info.value.error_code == "input_rate_exceeded"
+    assert exc_info.value.request_id == session.begin.id
     assert [error.error_code for error in failures] == ["input_rate_exceeded"]
 
 

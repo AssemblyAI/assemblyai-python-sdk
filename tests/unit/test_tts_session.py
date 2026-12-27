@@ -953,10 +953,17 @@ def test_a_send_raises_the_apis_error_while_a_handler_still_plays(server):
         try:
             with pytest.raises(aai.TTSError) as exc_info:
                 session.generate("Too much, too fast.")
+            server.close_on_next_send(3010)
+            # known now, so the next send does not wait for the handler
+            started = time.monotonic()
+            with pytest.raises(aai.TTSError):
+                session.generate("Still too much.")
+            assert time.monotonic() - started < 0.5
         finally:
             played.set()
     # leaving the block did not raise it again, and the handler got it once
     assert exc_info.value.error_code == "input_rate_exceeded"
+    assert exc_info.value.request_id == session.begin.id
     assert [error.error_code for error in failures] == ["input_rate_exceeded"]
 
 
@@ -1030,6 +1037,18 @@ def test_leaving_the_block_waits_while_audio_still_arrives(server):
     speaking.join()
     assert heard == [b"A"] * 8
     assert session.termination is not None
+
+
+def test_ctrl_c_while_the_block_is_left_ends_the_session(server, mocker):
+    server.answer_terminate = False
+    session = aai.TTSSession(terminate_timeout=0.1)
+    mocker.patch.object(
+        session, "_wait_while_frames_come", side_effect=KeyboardInterrupt
+    )
+    with pytest.raises(KeyboardInterrupt):
+        with session:
+            session.flush()
+    assert server.closed
 
 
 def test_leaving_the_block_gives_up_on_a_silent_api(server):
