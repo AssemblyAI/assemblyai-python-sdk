@@ -52,6 +52,13 @@ logger = logging.getLogger(__name__)
 _WS_SSL_KW = (
     "ssl" if "ssl" in inspect.signature(_ws_sync_connect).parameters else "ssl_context"
 )
+# websockets 17.1 deprecates calling the sync ``connect()`` outside a ``with``
+# statement unless ``legacy=True`` (older releases have no such parameter).
+_WS_LEGACY_KW: Dict[str, Any] = (
+    {"legacy": True}
+    if "legacy" in inspect.signature(_ws_sync_connect).parameters
+    else {}
+)
 
 
 def websocket_connect(uri: str, **kwargs: Any) -> ClientConnection:
@@ -62,7 +69,7 @@ def websocket_connect(uri: str, **kwargs: Any) -> ClientConnection:
     """
     if urlsplit(uri).scheme == "wss":
         kwargs[_WS_SSL_KW] = _shared_tls_context()
-    return _ws_sync_connect(uri, **kwargs)
+    return _ws_sync_connect(uri, **_WS_LEGACY_KW, **kwargs)
 
 
 class RealTimeTranscriber(_BaseStreamingClient):

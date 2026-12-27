@@ -337,6 +337,23 @@ def test_client_connect_passes_tls_context_for_wss(mocker: MockFixture):
     assert kwargs["open_timeout"] == 3.0
 
 
+def test_websocket_connect_raises_no_deprecation_warning():
+    # Given: a local server that echoes one message
+    with websocket_serve(lambda ws: ws.send(ws.recv()), _HOST, 0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.socket.getsockname()[1]
+
+        # When: using the connection without a with statement, as the client does
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            connection = websocket_connect(f"ws://{_HOST}:{port}/", open_timeout=10)
+            connection.send("ping")
+
+            # Then: it works, and warns about nothing
+            assert connection.recv(timeout=10) == "ping"
+            connection.close()
+
+
 def test_client_connect_passes_no_tls_context_for_ws(mocker: MockFixture):
     # Given: a client pointed at a plain ws:// host
     calls = _record_connect(mocker)
