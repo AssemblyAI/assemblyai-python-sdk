@@ -74,6 +74,22 @@ def _iter_stream_lines(response: httpx.Response) -> Iterator[str]:
         raise _cut_error(error) from error
 
 
+def _read_to_end(lines: Iterator[str]) -> None:
+    """
+    Reads what is left of a stream after its `[DONE]`.
+
+    httpx keeps a connection for the next request only if the response was read
+    to its end, and the end can arrive in a packet of its own. The answer is
+    complete by then, so a cut here is not an error.
+    """
+
+    try:
+        for _ in lines:
+            pass
+    except types.LLMGatewayError:
+        pass
+
+
 def list_models(
     client: httpx.Client,
     *,
@@ -155,11 +171,13 @@ def stream_completion(
             response.read()
             raise _error_from_response(response)
 
-        for line in _iter_stream_lines(response):
+        lines = _iter_stream_lines(response)
+        for line in lines:
             if not line.startswith("data: "):
                 continue
             payload = line[len("data: ") :].strip()
             if payload == "[DONE]":
+                _read_to_end(lines)
                 break
             yield models.LLMGatewayCompletionChunk.parse_obj(json.loads(payload))
 

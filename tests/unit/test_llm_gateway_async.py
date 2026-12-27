@@ -270,6 +270,61 @@ async def test_chat_completions_stream_raises_llm_gateway_error_when_cut(
     assert isinstance(exc.value.__cause__, httpx.RemoteProtocolError)
 
 
+async def test_chat_completions_stream_is_read_to_its_end(httpx_mock: HTTPXMock):
+    # Given a stream whose body ends in a packet of its own, after `[DONE]`
+    ended = []
+
+    def body():
+        yield _hello_event()
+        yield b"data: [DONE]\n\n"
+        ended.append(True)
+
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        stream=IteratorStream(body()),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    # When consuming it
+    async with aai.AsyncLLMGateway() as gateway:
+        stream = await gateway.chat.completions.create(
+            model="claude-sonnet-5",
+            messages=[{"role": "user", "content": "Hi"}],
+            stream=True,
+        )
+        received = [chunk.choices[0].delta.content async for chunk in stream]
+
+    # Then the body is read to its end, without which httpx would close the
+    # connection instead of keeping it for the next request
+    assert received == ["Hello"]
+    assert ended == [True]
+
+
+async def test_chat_completions_stream_ignores_a_cut_after_done(httpx_mock: HTTPXMock):
+    # Given a stream whose connection drops after `[DONE]`
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        stream=IteratorStream(_cut_after(_hello_event(), b"data: [DONE]\n\n")),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    # When consuming it
+    async with aai.AsyncLLMGateway() as gateway:
+        stream = await gateway.chat.completions.create(
+            model="claude-sonnet-5",
+            messages=[{"role": "user", "content": "Hi"}],
+            stream=True,
+        )
+        received = [chunk.choices[0].delta.content async for chunk in stream]
+
+    # Then the answer is complete, and nothing is raised
+    assert received == ["Hello"]
+
+
 _UNDERSTANDING_RESPONSE = {
     "speech_understanding": {
         "request": {"speaker_identification": {"speaker_type": "name"}},

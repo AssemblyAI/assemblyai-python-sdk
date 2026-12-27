@@ -9,6 +9,7 @@ from typing import Any, AsyncIterator, Dict
 
 import httpx
 
+from ... import types
 from . import models
 from .api import (
     ENDPOINT_CHAT_COMPLETIONS,
@@ -37,6 +38,16 @@ async def _aiter_stream_lines(response: httpx.Response) -> AsyncIterator[str]:
             yield line
     except httpx.TransportError as error:
         raise _cut_error(error) from error
+
+
+async def _aread_to_end(lines: AsyncIterator[str]) -> None:
+    """Reads what is left of a stream after its `[DONE]`; see `api._read_to_end`."""
+
+    try:
+        async for _ in lines:
+            pass
+    except types.LLMGatewayError:
+        pass
 
 
 async def list_models(
@@ -113,11 +124,13 @@ async def stream_completion(
             await response.aread()
             raise _error_from_response(response)
 
-        async for line in _aiter_stream_lines(response):
+        lines = _aiter_stream_lines(response)
+        async for line in lines:
             if not line.startswith("data: "):
                 continue
             payload = line[len("data: ") :].strip()
             if payload == "[DONE]":
+                await _aread_to_end(lines)
                 break
             yield models.LLMGatewayCompletionChunk.parse_obj(json.loads(payload))
 
