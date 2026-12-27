@@ -50,10 +50,12 @@ def _resolve_audio(
     owner: str,
     config_name: str,
     content_types: Mapping[str, str],
+    content_type: Optional[str] = None,
 ) -> Tuple[bytes, str, str]:
     """
     Reads the audio input into bytes and decides its multipart Content-Type.
 
+    An explicit Content-Type takes precedence. Otherwise,
     PCM is selected when the source has a `.pcm`/`.raw` extension or when
     `sample_rate`/`channels` are set on the config (the fields these APIs
     require only for raw PCM) — and both must then be present. Any other
@@ -68,6 +70,7 @@ def _resolve_audio(
         owner: the class to name in error messages, e.g. `SyncTranscriber`.
         config_name: the config class to name in error messages.
         content_types: extension (lowercased, with the dot) → Content-Type.
+        content_type: explicit decoder override, if given.
 
     Returns: `(audio_bytes, filename, content_type)`.
     """
@@ -105,6 +108,7 @@ def _resolve_audio(
         channels=channels,
         config_name=config_name,
         content_types=content_types,
+        content_type=content_type,
     )
 
     return audio, resolved_filename, content_type
@@ -118,10 +122,12 @@ def resolve_format(
     channels: Optional[int],
     config_name: str,
     content_types: Mapping[str, str],
+    content_type: Optional[str] = None,
 ) -> Tuple[str, str]:
     """
     Decides the multipart filename and Content-Type for the audio part.
 
+    An explicit Content-Type takes precedence. Otherwise,
     PCM is selected when `suffix` is a PCM extension or when `sample_rate` /
     `channels` are set — the fields these APIs require only for raw PCM — and
     both must then be present. Any other suffix takes the Content-Type
@@ -136,20 +142,23 @@ def resolve_format(
         channels: the config's `channels`, or `None`.
         config_name: the config class to name in error messages.
         content_types: extension (lowercased, with the dot) → Content-Type.
+        content_type: explicit decoder override, if given.
 
     Returns: `(filename, content_type)`.
     """
-    wants_pcm = sample_rate is not None or channels is not None
-    is_pcm = suffix in _PCM_SUFFIXES or wants_pcm
+    if not content_type:
+        wants_pcm = sample_rate is not None or channels is not None
+        if suffix in _PCM_SUFFIXES or wants_pcm:
+            content_type = "audio/pcm"
+        else:
+            content_type = content_types.get(suffix, _DEFAULT_CONTENT_TYPE)
+
+    is_pcm = content_type == "audio/pcm"
     if is_pcm and (sample_rate is None or channels is None):
         raise ValueError(
             f"raw PCM audio requires both sample_rate and channels in {config_name}"
         )
 
-    if is_pcm:
-        content_type = "audio/pcm"
-    else:
-        content_type = content_types.get(suffix, _DEFAULT_CONTENT_TYPE)
     if not filename:
         filename = "audio.pcm" if is_pcm else "audio.wav"
 
