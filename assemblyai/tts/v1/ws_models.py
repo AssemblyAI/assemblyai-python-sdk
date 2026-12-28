@@ -6,8 +6,9 @@ registered with `TTSSession.on()`.
 """
 
 import base64
+import warnings
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
 
 try:
     # pydantic v2 import (`model_validator` exists only in v2)
@@ -31,6 +32,7 @@ __all__ = [
     "TTSTerminationEvent",
     "TTSWord",
     "TTSWordBoundariesEvent",
+    "TTSWordTimestampsEvent",
 ]
 
 # Close codes after which the same session parameters can succeed on a new
@@ -59,8 +61,11 @@ class TTSEvents(str, Enum):
     "Handler receives a `TTSAudioEvent`; registering one turns off pulling."
     FlushDone = "FlushDone"
     "Handler receives a `TTSFlushDoneEvent`."
+    WordTimestamps = "WordTimestamps"
+    "Handler receives a `TTSWordTimestampsEvent`, after the request's `FlushDone`."
     WordBoundaries = "WordBoundaries"
-    "Handler receives a `TTSWordBoundariesEvent`, after the request's `FlushDone`."
+    """Deprecated: the earlier name of `WordTimestamps`. A handler registered
+    under it receives the same `TTSWordTimestampsEvent`s."""
     Cancelled = "Cancelled"
     "Handler receives a `TTSCancelledEvent`."
     Termination = "Termination"
@@ -84,7 +89,33 @@ class TTSBeginEvent(BaseModel):
     configuration: Dict[str, Any] = Field(default_factory=dict)
     """The session as created: the effective connect parameters, `model`,
     `voice_id`, `session_ttl_sec`, `limits` and more. An open set; empty
-    when the API sends none."""
+    when the API sends none. The word timings keys are there under both their
+    current names (`word_timestamps`, `word_timestamps_requested`) and their
+    earlier ones (`word_boundaries`, `word_boundaries_requested`), whichever
+    the API answered with."""
+
+    @property
+    def word_timestamps(self) -> Optional[bool]:
+        """
+        Whether the session sends `WordTimestamps` events: the
+        `word_timestamps` key of `configuration`, or `word_boundaries` from a
+        server that still answers with the earlier name. `False` although the
+        session asked for them means the service cannot supply them for this
+        session. `None` when the server reports neither.
+        """
+
+        return _configured_flag(self.configuration, "word_timestamps")
+
+    @property
+    def word_timestamps_requested(self) -> Optional[bool]:
+        """
+        Whether the session asked for word timings: the
+        `word_timestamps_requested` key of `configuration`, or
+        `word_boundaries_requested` from a server that still answers with the
+        earlier name. `None` when the server reports neither.
+        """
+
+        return _configured_flag(self.configuration, "word_timestamps_requested")
 
 
 class TTSAudioEvent(BaseModel):
@@ -120,7 +151,7 @@ class TTSWord(BaseModel):
     confidence: float
 
 
-class TTSWordBoundariesEvent(BaseModel):
+class TTSWordTimestampsEvent(BaseModel):
     """
     Word timings of a request: best effort, at most one per request.
 
@@ -136,6 +167,10 @@ class TTSWordBoundariesEvent(BaseModel):
     audio_start_ms: int
     "Where the request's audio starts on the session's timeline."
     words: List[TTSWord]
+
+
+TTSWordBoundariesEvent = TTSWordTimestampsEvent
+"Deprecated: the earlier name of `TTSWordTimestampsEvent`, the same class."
 
 
 class TTSCancelledEvent(BaseModel):
@@ -155,6 +190,82 @@ class TTSTerminationEvent(BaseModel):
     voice_expires_at: Optional[int] = None
 
 
+# The type of a word timings frame: the API names it after the setting the
+# session sent, `word_timestamps` or the earlier `word_boundaries`.
+_WORD_TIMESTAMPS_FRAMES = frozenset({"WordTimestamps", "WordBoundaries"})
+
+# The word timings keys of `Begin.configuration`, each with its earlier name.
+_WORD_TIMESTAMPS_KEYS = (
+    ("word_timestamps", "word_boundaries"),
+    ("word_timestamps_requested", "word_boundaries_requested"),
+)
+
+
+def _configured_flag(configuration: Dict[str, Any], key: str) -> Optional[bool]:
+    """
+    A word timings flag of `Begin.configuration`, under its current name or,
+    from a server that answers with the earlier names, its `word_boundaries`
+    counterpart; `None` when neither is a boolean.
+    """
+
+    earlier = key.replace("word_timestamps", "word_boundaries")
+    for name in (key, earlier):
+        value = configuration.get(name)
+        if isinstance(value, bool):
+            return value
+    return None
+
+
+def _with_both_names(configuration: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    `configuration` with each word timings key under both its names. The API
+    answers with the names of the setting the client sent, so code that reads
+    the earlier ones keeps working now that the session sends
+    `word_timestamps`.
+    """
+
+    filled = dict(configuration)
+    for key, earlier in _WORD_TIMESTAMPS_KEYS:
+        if key in configuration:
+            filled.setdefault(earlier, configuration[key])
+        elif earlier in configuration:
+            filled[key] = configuration[earlier]
+    return filled
+
+
+def handler_name(event: Union[TTSEvents, str]) -> str:
+    """
+    The name `on()` files a handler under. The deprecated `WordBoundaries`
+    is filed under `WordTimestamps`, with a `DeprecationWarning`, so its
+    handlers receive the same events.
+
+    Raises:
+        ValueError: for a name that is not one of `TTSEvents`.
+    """
+
+    name = str(event)
+    if name not in TTSEvents.__members__:
+        raise ValueError(
+            f"unknown event {name!r}; one of {', '.join(TTSEvents.__members__)}"
+        )
+    if name == TTSEvents.WordBoundaries.value:
+        warnings.warn(
+            "TTSEvents.WordBoundaries is deprecated; use TTSEvents.WordTimestamps",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        return TTSEvents.WordTimestamps.value
+    return name
+
+
+def event_name(kind: Any) -> str:
+    """The `TTSEvents` name whose handlers receive a server frame of type `kind`."""
+
+    if kind in _WORD_TIMESTAMPS_FRAMES:
+        return TTSEvents.WordTimestamps.value
+    return str(kind)
+
+
 def parse_event(data: Dict[str, Any]) -> Any:
     """The event model for a server frame, or `None` for an unknown type."""
 
@@ -165,12 +276,16 @@ def parse_event(data: Dict[str, Any]) -> Any:
         )
     if kind == "Begin":
         return _parse(
-            TTSBeginEvent, {**data, "configuration": data.get("configuration") or {}}
+            TTSBeginEvent,
+            {
+                **data,
+                "configuration": _with_both_names(data.get("configuration") or {}),
+            },
         )
     if kind == "FlushDone":
         return _parse(TTSFlushDoneEvent, data)
-    if kind == "WordBoundaries":
-        return _parse(TTSWordBoundariesEvent, data)
+    if kind in _WORD_TIMESTAMPS_FRAMES:
+        return _parse(TTSWordTimestampsEvent, data)
     if kind == "Cancelled":
         return _parse(TTSCancelledEvent, data)
     if kind == "Termination":
