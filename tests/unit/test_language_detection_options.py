@@ -22,12 +22,16 @@ def test_transcript_language_detection_results(httpx_mock: HTTPXMock):
             ]
         },
     )
-    _, transcript = unit_test_utils.submit_mock_transcription_request(
-        httpx_mock,
-        mock_response=response,
-        config=aai.TranscriptionConfig(language_detection=True),
+    config = aai.TranscriptionConfig(
+        language_detection=True,
+        language_detection_options=aai.LanguageDetectionOptions(code_switching=True),
+    )
+    request, transcript = unit_test_utils.submit_mock_transcription_request(
+        httpx_mock, mock_response=response, config=config
     )
 
+    assert request["language_detection"] is True
+    assert request["language_detection_options"]["code_switching"] is True
     languages = transcript.language_detection_results.code_switching_languages
     assert [(lang.language_code, lang.confidence) for lang in languages] == [
         ("en", 0.83),
