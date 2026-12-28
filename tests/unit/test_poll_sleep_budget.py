@@ -1,7 +1,8 @@
-"""Polling delays must not exceed the remaining timeout budget."""
+"""Polling delays respect the budget while preserving terminal responses."""
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
@@ -79,8 +80,6 @@ def delayed_completion(httpx_mock, clock):
     completed["text"] = "fixture"
 
     def reply(request):
-        import httpx
-
         clock.now += 0.25
         return httpx.Response(200, json=completed)
 
@@ -90,8 +89,8 @@ def delayed_completion(httpx_mock, clock):
     return response, settings
 
 
-@pytest.mark.parametrize("budget", [0.1, 0.5, None])
-def test_completed_poll_respects_timeout(httpx_mock, monkeypatch, budget):
+@pytest.mark.parametrize("budget", [0.0, 0.1, 0.5, None])
+def test_completed_poll_returns_even_after_budget(httpx_mock, monkeypatch, budget):
     clock = Clock()
     response, settings = delayed_completion(httpx_mock, clock)
     monkeypatch.setattr(transcript, "time", clock)
@@ -99,27 +98,18 @@ def test_completed_poll_respects_timeout(httpx_mock, monkeypatch, budget):
         client=aai.Client(settings=settings), response=response
     )
 
-    if budget == 0.1:
-        with pytest.raises(aai.TranscriptError, match="did not finish"):
-            result.wait_for_completion(poll_timeout=budget)
-    else:
-        assert (
-            result.wait_for_completion(poll_timeout=budget).status.value == "completed"
-        )
+    assert result.wait_for_completion(poll_timeout=budget).status.value == "completed"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("budget", [0.1, 0.5, None])
-async def test_async_completed_poll_respects_timeout(httpx_mock, monkeypatch, budget):
+@pytest.mark.parametrize("budget", [0.0, 0.1, 0.5, None])
+async def test_async_completed_poll_returns_even_after_budget(
+    httpx_mock, monkeypatch, budget
+):
     clock = Clock()
     response, settings = delayed_completion(httpx_mock, clock)
     monkeypatch.setattr(async_transcript, "time", clock)
     async with aai.AsyncClient(settings=settings) as client:
         result = aai.AsyncTranscript.from_response(client=client, response=response)
-        if budget == 0.1:
-            with pytest.raises(aai.TranscriptError, match="did not finish"):
-                await result.wait_for_completion(poll_timeout=budget)
-        else:
-            assert (
-                await result.wait_for_completion(poll_timeout=budget)
-            ).status.value == "completed"
+        finished = await result.wait_for_completion(poll_timeout=budget)
+        assert finished.status.value == "completed"

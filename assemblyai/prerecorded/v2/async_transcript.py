@@ -93,13 +93,16 @@ class AsyncTranscript(_BaseTranscript):
         run during the sleep.
 
         Args:
-            poll_timeout: How long to poll, in seconds. `None` polls until the
-                transcript reaches a terminal status.
+            poll_timeout: Polling budget in seconds. The initial poll always
+                runs, and a terminal result from any poll is returned, even if
+                the budget expires while the request is in flight. `None` polls
+                until the transcript reaches a terminal status.
 
         Returns: this `AsyncTranscript`, with the finished response.
 
         Raises:
-            TranscriptError: if `poll_timeout` elapses first.
+            TranscriptError: if the transcript is still processing when the
+                polling budget is exhausted.
         """
 
         transcript_id = self._require_id("wait for completion")
@@ -111,18 +114,6 @@ class AsyncTranscript(_BaseTranscript):
                 self._client.http_client,
                 transcript_id,
             )
-
-            remaining = None
-            if poll_timeout is not None:
-                remaining = poll_timeout - (time.monotonic() - start)
-                if remaining <= 0:
-                    raise types.TranscriptError(
-                        _poll_timeout_message(
-                            transcript_id=transcript_id,
-                            status=response.status,
-                            poll_timeout=poll_timeout,
-                        )
-                    )
 
             # Another waiter may have finished while this request was in
             # flight. Its returned result is this same object: do not erase
@@ -138,7 +129,16 @@ class AsyncTranscript(_BaseTranscript):
                 return self
 
             interval = self._client.settings.polling_interval
-            if remaining is not None:
+            if poll_timeout is not None:
+                remaining = poll_timeout - (time.monotonic() - start)
+                if remaining <= 0:
+                    raise types.TranscriptError(
+                        _poll_timeout_message(
+                            transcript_id=transcript_id,
+                            status=self._transcript.status,
+                            poll_timeout=poll_timeout,
+                        )
+                    )
                 interval = min(interval, remaining)
 
             await asyncio.sleep(interval)
