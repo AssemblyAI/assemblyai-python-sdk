@@ -489,6 +489,11 @@ class _ChannelMixer:
         on_vad: Optional[Callable[[VadFrame], None]] = None,
     ) -> None:
         samples = _pcm16_to_array(data)
+        # Collect frames under the lock, then invoke ``on_vad`` after it is
+        # released. User callbacks may call back into the streamer
+        # (``close_channel``, ``stream``, ...); holding a non-reentrant lock
+        # across them deadlocks ``stream()``.
+        vad_frames: List[VadFrame] = []
         with self._lock:
             self._buffers[channel].extend(samples)
 
@@ -508,9 +513,12 @@ class _ChannelMixer:
                     )
                     self.timeline.push_frame(frame)
                     if on_vad is not None:
-                        on_vad(frame)
+                        vad_frames.append(frame)
                     frame_buf.clear()
             self._received[channel] = received
+        if on_vad is not None:
+            for frame in vad_frames:
+                on_vad(frame)
 
     def drain(self, force: bool = False) -> List[bytes]:
         """Mix buffered audio into mono PCM chunks, each clamped to
