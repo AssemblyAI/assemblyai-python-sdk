@@ -715,6 +715,8 @@ with aai.DictationTranscriber() as transcriber:
 
 For compressed bytes from a browser or an unnamed upload, supply a `filename` with the correct extension. The client uses the name to set the audio part's Content-Type. Unnamed bytes default to WAV. For raw PCM, set both `sample_rate` and `channels` on the config.
 
+If the transcriber's default config sets `sample_rate` and `channels` for live PCM, those settings override the file extension. Pass a config without PCM settings for a compressed recording, for example `transcriber.transcribe("memo.m4a", config=aai.DictationConfig())`.
+
 ```python
 async def transcribe_upload(webm_bytes: bytes) -> str:
     async with aai.AsyncDictationTranscriber() as transcriber:
@@ -723,6 +725,8 @@ async def transcribe_upload(webm_bytes: bytes) -> str:
 ```
 
 The SDK reads files in chunks starting at the current position. You keep ownership of any file object you pass in. The async client reads files in a worker thread.
+
+With FastAPI's `UploadFile`, pass the underlying binary file and the original filename to the async client with `await transcriber.transcribe(upload.file, filename=upload.filename)`.
 
 </details>
 

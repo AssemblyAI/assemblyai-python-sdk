@@ -107,10 +107,12 @@ async def test_finished_file(
 
 async def test_browser_upload_with_filename(transcribe, requests_seen):
     data = bytearray(b"\x1aE\xdf\xa3\x00\xff")
+    # Per-call options must replace the live PCM defaults so the WebM
+    # filename selects the decoder.
     await transcribe(
         data,
         aai.DictationConfig(llm_instruction="Write a list."),
-        default=aai.DictationConfig(language_codes=["en"]),
+        default=aai.DictationConfig(sample_rate=16000, channels=1),
         filename="uploads/clip.webm",
     )
 
