@@ -10,6 +10,7 @@ import httpx
 
 from ... import client as _client
 from ..._multipart import _Aborted, _as_bytes
+from ..._workers import WorkerPool
 from . import api
 from ._base import AudioSource, _DictationTranscriberImpl, check_config
 from .models import DictationConfig, DictationResponse
@@ -254,7 +255,7 @@ class DictationTranscriber:
             # I/O-bound work rather than by CPU count alone.
             max_workers = min(32, (os.cpu_count() or 1) + 4)
 
-        self._executor = concurrent.futures.ThreadPoolExecutor(
+        self._executor = WorkerPool(
             max_workers=max_workers,
         )
 
