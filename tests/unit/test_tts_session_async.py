@@ -406,6 +406,55 @@ async def test_waiting_from_a_handler_raises_instead_of_deadlocking(server):
     assert [f for f in server.sent if f["type"] == "Flush"] == [{"type": "Flush"}]
 
 
+@pytest.mark.skipif(
+    not hasattr(asyncio.Task, "cancelling"),
+    reason="Task.cancelling() is new in Python 3.11",
+)
+async def test_a_handler_awaiting_a_task_it_cancelled_does_not_end_the_session(
+    server, caplog
+):
+    reminder = asyncio.create_task(asyncio.sleep(60))
+    finished: List[int] = []
+
+    async def stop_reminder(event: aai.TTSFlushDoneEvent) -> None:
+        reminder.cancel()
+        await reminder  # raises CancelledError
+
+    async with aai.AsyncTTSSession(terminate_timeout=3) as session:
+        session.on(aai.TTSEvents.FlushDone, stop_reminder)
+        session.on(aai.TTSEvents.FlushDone, lambda e: finished.append(e.flush_id))
+        assert b"".join(await _drain(session.speak("One."))) == b"One."
+        await asyncio.sleep(0.05)  # the handlers have run
+        assert b"".join(await _drain(session.speak("Two."))) == b"Two."
+
+    assert finished == [0, 1]
+    assert session.termination is not None
+    assert "handler for FlushDone raised" in caplog.text
+
+
+async def test_cancelling_the_reader_during_a_handler_ends_both(server):
+    """`asyncio.run()` cancels every task when it ends, and waits for them."""
+
+    in_handler = asyncio.Event()
+
+    async def busy_handler(event: aai.TTSFlushDoneEvent) -> None:
+        in_handler.set()
+        await asyncio.sleep(30)
+
+    session = aai.AsyncTTSSession()
+    await session.connect()
+    session.on(aai.TTSEvents.FlushDone, busy_handler)
+    await session.flush()
+    await asyncio.wait_for(in_handler.wait(), 5)
+
+    assert session._reader is not None
+    session._reader.cancel()
+    await asyncio.wait({session._reader}, timeout=5)
+
+    assert session._reader.cancelled()
+    await session.close()
+
+
 async def test_a_lost_connection_raises_a_retryable_error(server):
     with pytest.raises(aai.TTSError) as exc_info:
         async with aai.AsyncTTSSession() as session:
