@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 from typing import Iterator, List, Optional, Set, Tuple, Union
 
+import httpx
 from typing_extensions import Self
 
 from ... import client as _client
@@ -71,6 +72,14 @@ class _TranscriptGroupImpl:
             try:
                 transcripts.append(future.result())
             except types.TranscriptError as e:
+                # A transport failure during polling means later polls may
+                # well succeed (or the network may be gone entirely). Surface
+                # it instead of silently dropping the transcript from the
+                # group, unless the caller asked for failures to be returned.
+                if return_failures is not True and isinstance(
+                    e.__cause__, httpx.HTTPError
+                ):
+                    raise
                 failures.append(e)
 
         self.transcripts = transcripts
