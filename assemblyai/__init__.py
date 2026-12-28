@@ -1,6 +1,16 @@
 from .__version__ import __version__
 from .async_client import AsyncClient
 from .client import Client
+from .diarization.v1 import (
+    AsyncDiarizer,
+    DiarizationConfig,
+    DiarizationError,
+    DiarizationResponse,
+    DiarizationSegment,
+    DiarizationUtterance,
+    DiarizedWord,
+    Diarizer,
+)
 from .dictation.v1 import (
     AsyncDictationTranscriber,
     DictationConfig,
@@ -54,6 +64,7 @@ from .tts.v1 import (
     TTSTerminationEvent,
     TTSWord,
     TTSWordBoundariesEvent,
+    TTSWordTimestampsEvent,
 )
 from .types import (
     ActionItem,
@@ -157,6 +168,7 @@ __all__ = [
     "ActionItemsResponse",
     "AssemblyAIError",
     "AsyncClient",
+    "AsyncDiarizer",
     "AsyncDictationTranscriber",
     "AsyncLLMGateway",
     "AsyncSyncTranscriber",
@@ -175,6 +187,13 @@ __all__ = [
     "ContentSafetySeverityScore",
     "CustomFormattingRequest",
     "CustomFormattingResponse",
+    "DiarizationConfig",
+    "DiarizationError",
+    "DiarizationResponse",
+    "DiarizationSegment",
+    "DiarizationUtterance",
+    "DiarizedWord",
+    "Diarizer",
     "DictationConfig",
     "DictationError",
     "DictationLLMRequest",
@@ -252,6 +271,7 @@ __all__ = [
     "TTSTerminationEvent",
     "TTSWord",
     "TTSWordBoundariesEvent",
+    "TTSWordTimestampsEvent",
     "TextToSpeech",
     "Transcriber",
     "TranscriptionConfig",
