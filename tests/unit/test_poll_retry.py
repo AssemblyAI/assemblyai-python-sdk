@@ -637,3 +637,76 @@ def test_sync_reraises_a_transport_error_it_cannot_retry_past(httpx_mock: HTTPXM
     assert exc_info.value.status_code is None
     assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
     assert len(httpx_mock.get_requests()) == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        # e.g. a base URL configured without a scheme
+        httpx.UnsupportedProtocol(
+            "Request URL is missing an 'http://' or 'https://' protocol."
+        ),
+        httpx.LocalProtocolError("invalid request"),
+    ],
+)
+def test_protocol_errors_from_an_invalid_request_are_not_retryable(error):
+    # Given protocol errors that mean the request itself is invalid
+    # When classifying them for a poll retry
+    # Then they are not retryable: a retry would fail the same way again
+    assert _base.is_retryable_poll_error(error) is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        httpx.RemoteProtocolError("server cut the connection"),
+        httpx.ConnectError("connection refused"),
+        httpx.ReadTimeout("timed out"),
+    ],
+)
+def test_transient_transport_errors_are_retryable(error):
+    # Given transport errors where the request may never have arrived
+    # When classifying them for a poll retry
+    # Then they are retryable
+    assert _base.is_retryable_poll_error(error) is True
+
+
+def _refused_group_client() -> aai.Client:
+    return aai.Client(settings=settings(poll_max_consecutive_errors=0))
+
+
+def test_sync_group_surfaces_a_transport_error_from_polling(httpx_mock: HTTPXMock):
+    # Given a server that refuses every poll, and no retries allowed
+    httpx_mock.add_exception(httpx.ConnectError("refused"))
+    httpx_mock.add_exception(httpx.ConnectError("refused"))
+
+    group = aai.TranscriptGroup(
+        transcript_ids=["a", "b"], client=_refused_group_client()
+    )
+
+    # When waiting on the group without asking for failures
+    # Then the transport failure surfaces instead of silently emptying the group
+    with pytest.raises(aai.TranscriptError) as exc_info:
+        group.wait_for_completion()
+
+    assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+
+
+def test_sync_group_collects_a_transport_error_when_returning_failures(
+    httpx_mock: HTTPXMock,
+):
+    # Given a server that refuses every poll, and no retries allowed
+    httpx_mock.add_exception(httpx.ConnectError("refused"))
+    httpx_mock.add_exception(httpx.ConnectError("refused"))
+
+    group = aai.TranscriptGroup(
+        transcript_ids=["a", "b"], client=_refused_group_client()
+    )
+
+    # When waiting on the group and asking for failures
+    _, failures = group.wait_for_completion(return_failures=True)
+
+    # Then both failures are returned, each with its transport error as cause
+    assert len(failures) == 2
+    assert all(isinstance(f.__cause__, httpx.ConnectError) for f in failures)
+    assert group.transcripts == []
