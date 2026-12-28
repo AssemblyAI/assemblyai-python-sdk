@@ -168,7 +168,7 @@ class AsyncTTSSession:
                     "a handler of the previous connection is still running"
                 )
         self._begun = asyncio.Event()
-        self._link = LinkWatch(lambda: self._heard_at)
+        self._link = LinkWatch()
         self._stopped = asyncio.Event()
         self._queue = PullBuffer(PULL_QUEUE_FRAMES)
         self._queue_ready = asyncio.Event()
@@ -204,7 +204,11 @@ class AsyncTTSSession:
             await self.close()  # ends any audio() waiting on the fresh state
             raise handshake_error(exc) from exc
 
+        self._link.listen_async(self._ws)
         self._reader = asyncio.create_task(self._read_loop())
+        self._pinger = asyncio.create_task(
+            self._link.run_async(self._ws, self._stopped)
+        )
         try:
             await asyncio.wait_for(self._begun.wait(), timeout=self._connect_timeout)
         except asyncio.TimeoutError:
@@ -221,9 +225,6 @@ class AsyncTTSSession:
         if self.begin is None:
             await self.close()
             raise TTSError("The session closed before it began")
-        self._pinger = asyncio.create_task(
-            self._link.run_async(self._ws, self._stopped)
-        )
         return self.begin
 
     async def terminate(self) -> Optional[TTSTerminationEvent]:

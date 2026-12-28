@@ -189,7 +189,7 @@ class TTSSession:
         """Fresh per-connection state, so a session object can be reused."""
 
         self._begun = threading.Event()
-        self._link = LinkWatch(lambda: self._heard_at)
+        self._link = LinkWatch()
         self._stopped = threading.Event()
         self._queue = PullBuffer(PULL_QUEUE_FRAMES)
         self._queue_ready = threading.Condition()
@@ -267,10 +267,17 @@ class TTSSession:
             self.close()  # ends any audio() waiting on the fresh state
             raise handshake_error(exc) from exc
 
+        self._link.listen(self._ws)
         self._reader = threading.Thread(
             target=self._read_loop, name="assemblyai-tts-session", daemon=True
         )
         self._reader.start()
+        threading.Thread(
+            target=self._link.run,
+            args=(self._ws, self._stopped),
+            name="assemblyai-tts-pinger",
+            daemon=True,
+        ).start()
 
         if not self._begun.wait(self._connect_timeout):
             self.close()
@@ -281,12 +288,6 @@ class TTSSession:
         if self.begin is None:
             self.close()
             raise TTSError("The session closed before it began")
-        threading.Thread(
-            target=self._link.run,
-            args=(self._ws, self._stopped),
-            name="assemblyai-tts-pinger",
-            daemon=True,
-        ).start()
         return self.begin
 
     def terminate(self) -> Optional[TTSTerminationEvent]:

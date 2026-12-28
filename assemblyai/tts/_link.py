@@ -4,7 +4,7 @@ import asyncio
 import socket
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 # Seconds between two WebSocket pings to the API.
 PING_INTERVAL = 10.0
@@ -22,14 +22,39 @@ class LinkWatch:
     session is not a lost one. Nor is a slow one: there the answer waits
     behind the audio, so a frame counts as well.
 
-    `heard_at()` is when the session last took in a frame.
+    `listen()` notes when a frame arrives. That can be long before the session
+    takes it in, since a handler first plays what came before it.
     """
 
-    def __init__(self, heard_at: Callable[[], float]) -> None:
+    def __init__(self) -> None:
         self.lost = False
-        self._heard_at = heard_at
+        self._heard_at = 0.0
         self._pinged_at = 0.0
         self._unanswered = 0
+
+    def listen(self, ws: Any) -> None:
+        """Notes when `recv()` of websockets' threading client returns."""
+
+        recv = ws.recv
+
+        def noted() -> Any:
+            raw = recv()
+            self._heard_at = time.monotonic()
+            return raw
+
+        ws.recv = noted
+
+    def listen_async(self, ws: Any) -> None:
+        """The same for websockets' asyncio client."""
+
+        recv = ws.recv
+
+        async def noted() -> Any:
+            raw = await recv()
+            self._heard_at = time.monotonic()
+            return raw
+
+        ws.recv = noted
 
     def run(self, ws: Any, stopped: threading.Event) -> None:
         """Watches websockets' threading client, on a thread of its own."""
@@ -71,7 +96,7 @@ class LinkWatch:
     def _is_lost(self, answered: bool) -> bool:
         """Called before each ping: whether the last ones brought nothing."""
 
-        heard = answered or self._heard_at() > self._pinged_at
+        heard = answered or self._heard_at > self._pinged_at
         self._unanswered = 0 if heard else self._unanswered + 1
         self._pinged_at = time.monotonic()
         self.lost = self._unanswered == 2

@@ -228,14 +228,17 @@ class _FakeConnection:
     def __init__(self, answers: bool, frames: bool) -> None:
         self.socket = self
         self.answers, self.frames = answers, frames
-        self.pings, self.heard_at, self.dropped = 0, 0.0, False
+        self.pings, self.dropped = 0, False
+
+    def recv(self) -> str:
+        return "{}"
 
     def ping(self) -> threading.Event:
         self.pings += 1
         if self.pings > 5:
             raise ConnectionError("the test is over")
         if self.frames:
-            self.heard_at = time.monotonic() + 0.001
+            self.recv()
         pong = threading.Event()
         if self.answers:
             pong.set()
@@ -258,7 +261,8 @@ def test_a_link_is_dropped_when_nothing_comes_back(
 ):
     monkeypatch.setattr("assemblyai.tts._link.PING_INTERVAL", 0.01)
     ws = _FakeConnection(answers, frames)
-    watch = LinkWatch(lambda: ws.heard_at)
+    watch = LinkWatch()
+    watch.listen(ws)
 
     watch.run(ws, threading.Event())
 
@@ -320,3 +324,91 @@ def test_reading_a_request_already_read_past_raises_at_once(api, read, order):
 @pytest.mark.parametrize("read", [_read_in_order_sync, _read_in_order_async])
 def test_requests_read_in_order_are_complete(api, read):
     assert _run(lambda: read([0, 1])) == [b"\x01\x02", b"\x01\x02"]
+
+
+def _talk_sync(api: _LocalApi) -> int:
+    played: List[Any] = []
+
+    def play(event: Any) -> None:
+        time.sleep(0.05)
+        played.append(event)
+
+    with pytest.raises(aai.TTSError, match="1006"):
+        with aai.TTSSession() as session:
+            session.on(aai.TTSEvents.Audio, play)
+            for _ in range(60):  # 3 s to play, all of it here within moments
+                session.generate("Hello.")
+                session.flush()
+            time.sleep(0.5)
+            api.dark.set()
+            while len(played) < 60:
+                session.keep_alive()
+                time.sleep(0.05)
+    return len(played)
+
+
+def _talk_async(api: _LocalApi) -> int:
+    played: List[Any] = []
+
+    async def play(event: Any) -> None:
+        await asyncio.sleep(0.05)
+        played.append(event)
+
+    async def app() -> None:
+        async with aai.AsyncTTSSession() as session:
+            session.on(aai.TTSEvents.Audio, play)
+            for _ in range(60):
+                await session.generate("Hello.")
+                await session.flush()
+            await asyncio.sleep(0.5)
+            api.dark.set()
+            while len(played) < 60:
+                await session.keep_alive()
+                await asyncio.sleep(0.05)
+
+    with pytest.raises(aai.TTSError, match="1006"):
+        asyncio.run(app())
+    return len(played)
+
+
+@pytest.mark.parametrize("talk", [_talk_sync, _talk_async])
+def test_a_send_raises_while_a_handler_still_plays(api, talk, monkeypatch):
+    # Given: audio that has arrived and still plays when the link is lost
+    monkeypatch.setattr("assemblyai.tts._link.PING_INTERVAL", 0.1)
+
+    # When / Then: the app that goes on sending hears of it before the end
+    assert _run(lambda: talk(api)) < 60
+
+
+def _lose_once_open(api: _LocalApi, session: Any) -> None:
+    def lose() -> None:
+        while session._ws is None:
+            time.sleep(0.01)
+        api.dark.set()
+
+    threading.Thread(target=lose, daemon=True).start()
+
+
+def _begin_sync(api: _LocalApi) -> None:
+    session = aai.TTSSession(connect_timeout=None)
+    _lose_once_open(api, session)
+    session.connect()
+
+
+def _begin_async(api: _LocalApi) -> None:
+    async def app() -> None:
+        session = aai.AsyncTTSSession(connect_timeout=None)
+        _lose_once_open(api, session)
+        await session.connect()
+
+    asyncio.run(app())
+
+
+@pytest.mark.parametrize("app", [_begin_sync, _begin_async])
+def test_a_link_lost_before_begin_is_noticed_without_a_timeout(api, app, monkeypatch):
+    monkeypatch.setattr("assemblyai.tts._link.PING_INTERVAL", 0.1)
+    api.begins = False
+    error = _run(lambda: app(api))
+    assert isinstance(error, aai.TTSError)
+    assert "no answer to WebSocket pings" in str(error)
+    assert error.retryable is True
