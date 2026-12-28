@@ -9,8 +9,10 @@ from urllib.parse import urlsplit
 from ... import _audio
 from ... import client as _client
 from .._base_ws import (
+    HANDLER_WAIT,
     INACTIVITY_TIMEOUT,
     PULL_QUEUE_FRAMES,
+    TERMINATE_TIMEOUT,
     PullBuffer,
     PullItem,
     build_uri,
@@ -108,7 +110,7 @@ class TTSSession:
         word_boundaries: bool = False,
         inactivity_timeout: Optional[int] = None,
         connect_timeout: float = 10.0,
-        terminate_timeout: float = 10.0,
+        terminate_timeout: float = TERMINATE_TIMEOUT,
     ) -> None:
         """
         Creates a session; nothing connects until `with` or `connect()`.
@@ -134,7 +136,11 @@ class TTSSession:
                 API's 120 s.
             connect_timeout: Seconds to wait for the handshake and `Begin`.
             terminate_timeout: Seconds without a frame from the API after
-                which leaving the block stops waiting for `Termination`.
+                which leaving the block stops waiting for `Termination` and
+                logs a warning, since audio still to come is lost. The API
+                can be silent for more than 10 s before it speaks a long
+                text; if nothing comes for 30 s, it ends the session with an
+                error of its own.
 
         Raises:
             TypeError: if `config` is not a `TTSConfig`.
@@ -151,6 +157,11 @@ class TTSSession:
         self._inactivity_timeout = inactivity_timeout
         self._connect_timeout = connect_timeout
         self._terminate_timeout = terminate_timeout
+        self._handler_wait = (
+            HANDLER_WAIT
+            if terminate_timeout is None
+            else min(terminate_timeout, HANDLER_WAIT)
+        )
 
         self._handlers: Dict[str, List[_Handler]] = {}
         self._ws: Any = None
@@ -272,7 +283,8 @@ class TTSSession:
         gets all of the audio: the wait lasts as long as frames keep coming,
         and ends `terminate_timeout` seconds after the last one. To leave
         without the rest of the audio, `cancel()` first. Returns the summary,
-        or `None` if the session had already ended or the wait timed out.
+        or `None` if the session had already ended or the wait timed out,
+        which is logged as a warning.
 
         Raises:
             RuntimeError: from a session handler.
@@ -303,7 +315,7 @@ class TTSSession:
                 pass
         self._put(("closed", None, None))
         if self._reader is not None and self._reader is not threading.current_thread():
-            self._reader.join(timeout=self._terminate_timeout)
+            self._reader.join(timeout=self._handler_wait)
 
     def __enter__(self) -> "TTSSession":
         self.connect()
@@ -470,11 +482,17 @@ class TTSSession:
 
     def _wait_while_frames_come(self) -> None:
         """Waits for the session to end, up to `terminate_timeout` seconds
-        after the last frame."""
+        after the last frame, and logs when it has not ended by then."""
 
         while not self._stopped.is_set():
             wait = self._heard_at + self._terminate_timeout - time.monotonic()
             if wait <= 0:
+                if self._terminate_timeout:  # 0 asks for no wait
+                    logger.warning(
+                        "TTSSession: no Termination within the terminate_timeout of "
+                        "%g s, so any audio still to come was dropped",
+                        self._terminate_timeout,
+                    )
                 return
             self._stopped.wait(wait)
 

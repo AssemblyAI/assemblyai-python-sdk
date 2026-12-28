@@ -1051,13 +1051,46 @@ def test_ctrl_c_while_the_block_is_left_ends_the_session(server, mocker):
     assert server.closed
 
 
-def test_leaving_the_block_gives_up_on_a_silent_api(server):
+@pytest.mark.parametrize("timeout, warnings", [(0.2, 1), (0, 0)])
+def test_leaving_the_block_gives_up_on_a_silent_api(server, caplog, timeout, warnings):
     server.answer_terminate = False
-    session = aai.TTSSession(terminate_timeout=0.2)
+    session = aai.TTSSession(terminate_timeout=timeout)
     session.connect()
     started = time.monotonic()
     assert session.terminate() is None
     assert time.monotonic() - started < 2
+    assert caplog.text.count("no Termination within the terminate_timeout") == warnings
+
+
+def test_the_default_wait_lets_the_api_give_up_first(server, caplog):
+    # the API ends a session whose audio has stopped with an error after 30 s
+    session = aai.TTSSession()
+    assert session._terminate_timeout > 30
+    with session:
+        session.generate("Bye.")
+        session.flush()
+    assert session.termination is not None
+    assert caplog.text == ""
+
+
+def test_close_does_not_wait_long_for_a_handler_that_hangs(server, mocker):
+    mocker.patch("assemblyai.tts.v1.session.HANDLER_WAIT", 0.1)
+    in_handler, release = threading.Event(), threading.Event()
+
+    def hang(event: aai.TTSAudioEvent) -> None:
+        in_handler.set()
+        release.wait(5)
+
+    session = aai.TTSSession()
+    session.on(aai.TTSEvents.Audio, hang)
+    session.connect()
+    session.generate("Hello.")
+    session.flush()
+    assert in_handler.wait(5)
+    started = time.monotonic()
+    session.close()
+    assert time.monotonic() - started < 2
+    release.set()
 
 
 @pytest.mark.parametrize("pushed", [False, True], ids=["audio()", "handler"])

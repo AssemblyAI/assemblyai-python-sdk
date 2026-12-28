@@ -8,8 +8,10 @@ from urllib.parse import urlsplit
 from ... import _audio
 from ... import async_client as _async_client
 from .._base_ws import (
+    HANDLER_WAIT,
     INACTIVITY_TIMEOUT,
     PULL_QUEUE_FRAMES,
+    TERMINATE_TIMEOUT,
     PullBuffer,
     PullItem,
     build_uri,
@@ -95,7 +97,7 @@ class AsyncTTSSession:
         word_boundaries: bool = False,
         inactivity_timeout: Optional[int] = None,
         connect_timeout: float = 10.0,
-        terminate_timeout: float = 10.0,
+        terminate_timeout: float = TERMINATE_TIMEOUT,
     ) -> None:
         """Creates a session; see `TTSSession.__init__` for the arguments."""
 
@@ -110,6 +112,11 @@ class AsyncTTSSession:
         self._inactivity_timeout = inactivity_timeout
         self._connect_timeout = connect_timeout
         self._terminate_timeout = terminate_timeout
+        self._handler_wait = (
+            HANDLER_WAIT
+            if terminate_timeout is None
+            else min(terminate_timeout, HANDLER_WAIT)
+        )
 
         self._handlers: Dict[str, List[_Handler]] = {}
         self._ws: Any = None
@@ -253,7 +260,7 @@ class AsyncTTSSession:
                 except Exception:
                     pass
             if reader is not None and not reader.done():
-                await asyncio.wait({reader}, timeout=self._terminate_timeout)
+                await asyncio.wait({reader}, timeout=self._handler_wait)
         finally:
             # Also when the caller is cancelled, which then propagates.
             if reader is not None and not reader.done():
@@ -378,6 +385,12 @@ class AsyncTTSSession:
         while not self._stopped.is_set():
             wait = self._heard_at + self._terminate_timeout - time.monotonic()
             if wait <= 0:
+                if self._terminate_timeout:  # 0 asks for no wait
+                    logger.warning(
+                        "AsyncTTSSession: no Termination within the terminate_timeout of "
+                        "%g s, so any audio still to come was dropped",
+                        self._terminate_timeout,
+                    )
                 return
             try:
                 await asyncio.wait_for(self._stopped.wait(), timeout=wait)
