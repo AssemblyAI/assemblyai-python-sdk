@@ -22,6 +22,7 @@ from .._base_ws import (
     max_generate_chars,
     resolve_settings,
 )
+from .._link import LinkWatch
 from .models import TTSConfig, TTSError
 from .ws_models import (
     TTSBeginEvent,
@@ -61,6 +62,7 @@ def websocket_connect_async(
     kwargs: Dict[str, Any] = {
         _WS_HEADER_KW: additional_headers,
         "open_timeout": open_timeout,
+        "ping_interval": None,  # the session pings the API: `LinkWatch`
     }
     if urlsplit(uri).scheme == "wss":
         kwargs["ssl"] = _shared_tls_context()
@@ -166,6 +168,7 @@ class AsyncTTSSession:
                     "a handler of the previous connection is still running"
                 )
         self._begun = asyncio.Event()
+        self._link = LinkWatch(lambda: self._heard_at)
         self._stopped = asyncio.Event()
         self._queue = PullBuffer(PULL_QUEUE_FRAMES)
         self._queue_ready = asyncio.Event()
@@ -206,7 +209,9 @@ class AsyncTTSSession:
             await asyncio.wait_for(self._begun.wait(), timeout=self._connect_timeout)
         except asyncio.TimeoutError:
             await self.close()
-            raise TTSError("The session did not begin in time") from None
+            raise TTSError(
+                "The session did not begin in time", retryable=True
+            ) from None
         except BaseException:  # cancelled: leave no socket or reader behind
             await self.close()
             raise
@@ -216,6 +221,9 @@ class AsyncTTSSession:
         if self.begin is None:
             await self.close()
             raise TTSError("The session closed before it began")
+        self._pinger = asyncio.create_task(
+            self._link.run_async(self._ws, self._stopped)
+        )
         return self.begin
 
     async def terminate(self) -> Optional[TTSTerminationEvent]:
@@ -354,6 +362,7 @@ class AsyncTTSSession:
             # written, whose id it takes.
             if flush_id <= self._cancelled_before:
                 return
+            connection.check_unread(flush_id)
             item = await self._get(timeout=0.5)
             if item is None:
                 if self._stopped.is_set():
@@ -593,6 +602,8 @@ class AsyncTTSSession:
         if self._stopped.is_set():
             return
         code, reason = close_code_and_reason(exc)
+        if self._link.lost:
+            reason = "no answer to WebSocket pings"
         error = None
         if code != 1000 and self.error is None:
             error = error_from_close(code, reason)

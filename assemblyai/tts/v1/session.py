@@ -23,6 +23,7 @@ from .._base_ws import (
     max_generate_chars,
     resolve_settings,
 )
+from .._link import LinkWatch
 from .models import TTSConfig, TTSError
 from .ws_models import (
     TTSBeginEvent,
@@ -58,10 +59,16 @@ def websocket_connect(uri: str, **kwargs: Any) -> Any:
     from ...streaming.v3._tls import _shared_tls_context
     from ...streaming.v3.client import _WS_SSL_KW
 
+    parameters = inspect.signature(_ws_connect).parameters
     # websockets 17 deprecates a bare connect() unless `legacy=True` (older
     # releases have no such parameter).
-    if "legacy" in inspect.signature(_ws_connect).parameters:
+    if "legacy" in parameters:
         kwargs["legacy"] = True
+    # The session pings the API itself (`LinkWatch`). This client of
+    # websockets does only from version 15 on, and then closes a slow
+    # connection while its audio still arrives.
+    if "ping_interval" in parameters:
+        kwargs["ping_interval"] = None
     if urlsplit(uri).scheme == "wss":
         kwargs[_WS_SSL_KW] = _shared_tls_context()
     return _ws_connect(uri, **kwargs)
@@ -182,6 +189,7 @@ class TTSSession:
         """Fresh per-connection state, so a session object can be reused."""
 
         self._begun = threading.Event()
+        self._link = LinkWatch(lambda: self._heard_at)
         self._stopped = threading.Event()
         self._queue = PullBuffer(PULL_QUEUE_FRAMES)
         self._queue_ready = threading.Condition()
@@ -266,13 +274,19 @@ class TTSSession:
 
         if not self._begun.wait(self._connect_timeout):
             self.close()
-            raise TTSError("The session did not begin in time")
+            raise TTSError("The session did not begin in time", retryable=True)
         if self.error is not None:
             self.close()
             raise self._surfaced()
         if self.begin is None:
             self.close()
             raise TTSError("The session closed before it began")
+        threading.Thread(
+            target=self._link.run,
+            args=(self._ws, self._stopped),
+            name="assemblyai-tts-pinger",
+            daemon=True,
+        ).start()
         return self.begin
 
     def terminate(self) -> Optional[TTSTerminationEvent]:
@@ -428,7 +442,8 @@ class TTSSession:
 
         Raises:
             TTSError: if the session fails before the request completes.
-            ValueError: for a `flush_id` no `flush()` has returned.
+            ValueError: for a `flush_id` no `flush()` has returned, or of a
+                request that an iteration has already read past.
             RuntimeError: when an `Audio` handler receives the audio instead,
                 before the session first connects, or from a session handler.
         """
@@ -453,6 +468,7 @@ class TTSSession:
             # written, whose id it takes.
             if flush_id <= self._cancelled_before:
                 return
+            connection.check_unread(flush_id)
             item = self._get(timeout=0.5)
             if item is None:
                 if self._stopped.is_set():
@@ -711,6 +727,8 @@ class TTSSession:
         if self._stopped.is_set():
             return
         code, reason = close_code_and_reason(exc)
+        if self._link.lost:
+            reason = "no answer to WebSocket pings"
         error = None
         if code != 1000 and self.error is None:
             error = error_from_close(code, reason)

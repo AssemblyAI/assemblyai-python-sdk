@@ -55,6 +55,7 @@ class PullBuffer:
         self.read = False  # an `audio()` iteration has started
         self._items: Deque[PullItem] = deque()
         self._audio = 0
+        self._done_through = -1  # the last request read to its `FlushDone`
 
     def __len__(self) -> int:
         return len(self._items)
@@ -83,7 +84,19 @@ class PullBuffer:
         item = self._items.popleft()
         if item[0] == "audio":
             self._audio -= 1
+        elif item[0] == "done":
+            self._done_through = item[1]
         return item
+
+    def check_unread(self, flush_id: int) -> None:
+        """Refuses a request that has been read past: nothing more comes for it."""
+
+        if flush_id <= self._done_through:
+            raise ValueError(
+                f"flush_id {flush_id} is no longer readable: an iteration already "
+                f"read through flush_id {self._done_through}, and requests are "
+                "served in order, so read each one once, in order"
+            )
 
 
 def max_generate_chars(begin: Any) -> int:
