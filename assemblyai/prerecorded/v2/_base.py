@@ -95,13 +95,19 @@ def is_retryable_poll_error(error: BaseException) -> bool:
     """
     Reports whether a failed poll request is worth retrying.
 
-    Retryable: an httpx transport error (connect, read/write timeout, protocol
-    error — the request may never have reached the server) and a
-    `TranscriptError` whose status is in `RETRYABLE_POLL_STATUS_CODES`.
+    Retryable: an httpx transport error (connect, read/write timeout,
+    remote protocol error — the request may never have reached the server)
+    and a `TranscriptError` whose status is in `RETRYABLE_POLL_STATUS_CODES`.
 
-    Not retryable: every other status (401/402/403/404 and friends) and any
-    parse failure, which would fail the same way again.
+    Not retryable: `httpx.UnsupportedProtocol` and `httpx.LocalProtocolError`,
+    which mean the request itself is invalid (e.g. a base URL without a
+    scheme) and would fail the same way on every retry; every other status
+    (401/402/403/404 and friends); and any parse failure, which would fail
+    the same way again.
     """
+
+    if isinstance(error, (httpx.UnsupportedProtocol, httpx.LocalProtocolError)):
+        return False
 
     if isinstance(error, httpx.TransportError):
         return True
