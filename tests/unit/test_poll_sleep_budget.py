@@ -1,7 +1,8 @@
-"""Polling delays must not exceed the remaining timeout budget."""
+"""Polling delays respect the budget while preserving terminal responses."""
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
@@ -70,3 +71,45 @@ async def test_async_poll_sleep_respects_remaining_timeout(
             await result.wait_for_completion(poll_timeout=0.1)
 
     assert clock.now == pytest.approx(0.1)
+
+
+def delayed_completion(httpx_mock, clock):
+    response, settings = response_and_settings()
+    completed = response.dict()
+    completed["status"] = "completed"
+    completed["text"] = "fixture"
+
+    def reply(request):
+        clock.now += 0.25
+        return httpx.Response(200, json=completed)
+
+    httpx_mock.add_callback(
+        reply, url=f"{settings.base_url}/v2/transcript/{response.id}"
+    )
+    return response, settings
+
+
+@pytest.mark.parametrize("budget", [0.0, 0.1, 0.5, None])
+def test_completed_poll_returns_even_after_budget(httpx_mock, monkeypatch, budget):
+    clock = Clock()
+    response, settings = delayed_completion(httpx_mock, clock)
+    monkeypatch.setattr(transcript, "time", clock)
+    result = aai.Transcript.from_response(
+        client=aai.Client(settings=settings), response=response
+    )
+
+    assert result.wait_for_completion(poll_timeout=budget).status.value == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [0.0, 0.1, 0.5, None])
+async def test_async_completed_poll_returns_even_after_budget(
+    httpx_mock, monkeypatch, budget
+):
+    clock = Clock()
+    response, settings = delayed_completion(httpx_mock, clock)
+    monkeypatch.setattr(async_transcript, "time", clock)
+    async with aai.AsyncClient(settings=settings) as client:
+        result = aai.AsyncTranscript.from_response(client=client, response=response)
+        finished = await result.wait_for_completion(poll_timeout=budget)
+        assert finished.status.value == "completed"

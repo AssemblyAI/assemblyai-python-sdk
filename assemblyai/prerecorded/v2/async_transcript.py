@@ -93,13 +93,16 @@ class AsyncTranscript(_BaseTranscript):
         run during the sleep.
 
         Args:
-            poll_timeout: How long to poll, in seconds. `None` polls until the
-                transcript reaches a terminal status.
+            poll_timeout: Polling budget in seconds. The initial poll always
+                runs, and a terminal result from any poll is returned, even if
+                the budget expires while the request is in flight. `None` polls
+                until the transcript reaches a terminal status.
 
         Returns: this `AsyncTranscript`, with the finished response.
 
         Raises:
-            TranscriptError: if `poll_timeout` elapses first.
+            TranscriptError: if the transcript is still processing when the
+                polling budget is exhausted.
         """
 
         transcript_id = self._require_id("wait for completion")

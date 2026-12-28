@@ -64,8 +64,10 @@ class _TranscriptImpl:
         polls the given transcript until we have a status other than `processing` or `queued`
 
         Args:
-            `poll_timeout`: How long to poll, in seconds. `None` polls until the
-                transcript reaches a terminal status.
+            `poll_timeout`: Polling budget in seconds. The initial poll always
+                runs, and a terminal result from any poll is returned, even if
+                the budget expires while the request is in flight. `None` polls
+                until the transcript reaches a terminal status.
         """
         if not self.transcript_id:
             raise ValueError(
@@ -260,11 +262,14 @@ class Transcript(_BaseTranscript):
         Polls the transcript until its status is `completed` or `error`.
 
         Args:
-            poll_timeout: How long to poll, in seconds. `None` polls until the
-                transcript reaches a terminal status.
+            poll_timeout: Polling budget in seconds. The initial poll always
+                runs, and a terminal result from any poll is returned, even if
+                the budget expires while the request is in flight. `None` polls
+                until the transcript reaches a terminal status.
 
         Raises:
-            TranscriptError: if `poll_timeout` elapses first.
+            TranscriptError: if the transcript is still processing when the
+                polling budget is exhausted.
         """
         self._impl.wait_for_completion(poll_timeout=poll_timeout)
 
