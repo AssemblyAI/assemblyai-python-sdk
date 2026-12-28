@@ -885,14 +885,30 @@ async def test_a_connect_timeout_above_the_websockets_default_reaches_websockets
     assert kwargs["open_timeout"] == 20.0
 
 
-async def test_a_refused_flush_or_cancel_leaves_the_flush_ids_alone(server):
+async def test_a_refused_flush_leaves_the_received_audio_readable(server):
+    chunks = []
     async with aai.AsyncTTSSession() as session:
-        await session.cancel()
+        await session.generate("Hi.")
+        server.push({"type": "Audio", "audio": "SGku", "flush_id": 0})
+        server.close_on_next_send(1012)
+        with pytest.raises(aai.TTSError):
+            await session.flush()
+        with pytest.raises(aai.TTSError):
+            async for chunk in session.audio():
+                chunks.append(chunk)
 
-    for send in (session.flush, session.cancel):
-        with pytest.raises(RuntimeError, match="not open"):
-            await send()
+    assert chunks == [b"Hi."]
 
-    assert session._next_flush_id == 1
-    assert session._cancelled_before == 0
-    assert 1 not in session._cancel_ids
+
+async def test_a_refused_cancel_still_ends_the_iteration(server):
+    server.answer_flush = False
+    async with aai.AsyncTTSSession() as session:
+        audio = session.audio(await session.flush())
+        for _ in range(2):
+            server.push({"type": "Audio", "audio": "SGku", "flush_id": 0})
+        assert await audio.__anext__() == b"Hi."
+        server.close_on_next_send(1012)
+        with pytest.raises(aai.TTSError):
+            await session.cancel()
+
+        assert await _drain(audio) == []

@@ -361,20 +361,11 @@ class TTSSession:
         takes a `flush_id`, so the next request's id skips one.
         """
         with self._send_lock:
-            connection = self._queue  # a reconnect during the send resets the ids
             cancel_id = self._next_flush_id
             self._next_flush_id += 1
-            previous = self._cancelled_before
             self._cancel_ids.append(cancel_id)
-            self._cancelled_before = max(previous, cancel_id)
-            try:
-                self._send({"type": "Cancel"})
-            except Exception:  # a refused send changes nothing
-                if self._queue is connection:
-                    self._next_flush_id -= 1
-                    self._cancel_ids.remove(cancel_id)
-                    self._cancelled_before = previous
-                raise
+            self._cancelled_before = max(self._cancelled_before, cancel_id)
+            self._send({"type": "Cancel"})
 
     def keep_alive(self) -> None:
         """

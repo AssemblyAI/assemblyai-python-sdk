@@ -1278,20 +1278,36 @@ def test_a_session_over_ws_passes_no_tls_context(mocker, monkeypatch):
     assert not {"ssl", "ssl_context"} & kwargs.keys()
 
 
-def test_a_refused_flush_or_cancel_leaves_the_flush_ids_alone(server):
+def test_a_refused_flush_leaves_the_received_audio_readable(server):
+    chunks = []
     with aai.TTSSession() as session:
-        session.cancel()
+        session.generate("Hi.")
+        server.push({"type": "Audio", "audio": "SGku", "flush_id": 0})
+        server.close_on_next_send(1012)
+        with pytest.raises(aai.TTSError):
+            session.flush()
+        with pytest.raises(aai.TTSError):
+            for chunk in session.audio():
+                chunks.append(chunk)
 
-    for send in (session.flush, session.cancel):
-        with pytest.raises(RuntimeError, match="not open"):
-            send()
-
-    assert session._next_flush_id == 1
-    assert session._cancelled_before == 0
-    assert 1 not in session._cancel_ids
+    assert chunks == [b"Hi."]
 
 
-def test_a_refused_send_after_a_reconnect_keeps_the_new_ids(server, mocker):
+def test_a_refused_cancel_still_ends_the_iteration(server):
+    server.answer_flush = False
+    with aai.TTSSession() as session:
+        audio = session.audio(session.flush())
+        for _ in range(2):
+            server.push({"type": "Audio", "audio": "SGku", "flush_id": 0})
+        assert next(audio) == b"Hi."
+        server.close_on_next_send(1012)
+        with pytest.raises(aai.TTSError):
+            session.cancel()
+
+        assert list(audio) == []
+
+
+def test_a_refused_flush_after_a_reconnect_keeps_the_new_ids(server, mocker):
     session = aai.TTSSession()
 
     def reconnect_then_refuse(frame):
@@ -1300,9 +1316,7 @@ def test_a_refused_send_after_a_reconnect_keeps_the_new_ids(server, mocker):
 
     mocker.patch.object(session, "_send", reconnect_then_refuse)
 
-    for send in (session.flush, session.cancel):
-        with pytest.raises(RuntimeError, match="refused"):
-            send()
+    with pytest.raises(RuntimeError, match="refused"):
+        session.flush()
 
-        assert session._next_flush_id == 0
-        assert session._cancelled_before == -1
+    assert session._next_flush_id == 0

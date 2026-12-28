@@ -288,21 +288,11 @@ class AsyncTTSSession:
     async def cancel(self) -> None:
         """Barge-in; see `TTSSession.cancel`."""
 
-        connection = self._queue  # a reconnect during the send resets the ids
         cancel_id = self._next_flush_id
-        previous = self._cancelled_before
         self._next_flush_id += 1
         self._cancel_ids.append(cancel_id)
-        self._cancelled_before = max(previous, cancel_id)
-        try:
-            await self._send({"type": "Cancel"})
-        except Exception:  # a refused send changes nothing
-            if self._queue is connection:
-                self._next_flush_id -= 1
-                self._cancel_ids.remove(cancel_id)
-                # min(): another cancel() may have failed while this one waited
-                self._cancelled_before = min(self._cancelled_before, previous)
-            raise
+        self._cancelled_before = max(self._cancelled_before, cancel_id)
+        await self._send({"type": "Cancel"})
 
     async def keep_alive(self) -> None:
         await self._send({"type": "KeepAlive"})
