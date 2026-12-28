@@ -1,6 +1,6 @@
 """The asyncio counterpart of `api.py`.
 
-Calls the same endpoint as its sync twin and raises the same `DictationError`
+Calls the same endpoints as its sync twin and raises the same `DictationError`
 through `api._error_from_response`.
 """
 
@@ -9,10 +9,35 @@ from typing import AsyncIterator, Optional
 import httpx
 
 from ..._multipart import AsyncAudioChunks, StreamingMultipartEncoder, aiter_chunks
-from .api import ENDPOINT_TRANSCRIBE_LIVE, _error_from_response
+from ._recording import Recording
+from .api import ENDPOINT_TRANSCRIBE, ENDPOINT_TRANSCRIBE_LIVE, _parse_response
 from .models import DictationResponse
 
-__all__ = ["transcribe_live"]
+__all__ = ["transcribe", "transcribe_live"]
+
+
+async def transcribe(
+    client: httpx.AsyncClient,
+    *,
+    base_url: str,
+    recording: Recording,
+    timeout: float,
+) -> DictationResponse:
+    """Upload a finished recording, reading files off the event loop."""
+
+    async def body() -> AsyncIterator[bytes]:
+        yield recording.prefix
+        async for chunk in aiter_chunks(recording.chunks):
+            yield chunk
+        yield recording.suffix
+
+    response = await client.post(
+        base_url.rstrip("/") + ENDPOINT_TRANSCRIBE,
+        content=body(),
+        headers=recording.headers,
+        timeout=timeout,
+    )
+    return _parse_response(response)
 
 
 async def transcribe_live(
@@ -68,7 +93,4 @@ async def transcribe_live(
         timeout=timeout,
     )
 
-    if response.status_code != httpx.codes.OK:
-        raise _error_from_response(response)
-
-    return DictationResponse.parse_obj(response.json())
+    return _parse_response(response)

@@ -8,6 +8,7 @@ from ... import _audio
 from ... import client as _client
 from ..._multipart import AsyncAudioChunks, AudioChunks
 from . import api
+from ._recording import CONTENT_TYPES
 from .models import DictationConfig, DictationResponse
 
 __all__ = [
@@ -19,33 +20,17 @@ __all__ = [
     "resolve_source",
 ]
 
-# Audio for a dictation request. The live endpoint is the only one this
-# client opens, so it takes every shape audio comes in: a producer that is
-# still recording (an iterable of chunks, or a file object read as it fills)
-# and audio that is already complete (bytes, or a local path), which goes out
-# over the same connection as a single chunk.
+# Live uploads can also take a producer that is still recording.
 AudioSource = Union[
     str, bytes, bytearray, "os.PathLike[str]", BinaryIO, Iterable[bytes]
 ]
 AsyncAudioSource = Union[AudioSource, AsyncIterable[bytes]]
 
-# The Dictation API decodes raw PCM and the common container formats; the
-# extension picks the Content-Type that tells the server which decoder to use.
-# The live route accepts WAV and PCM today: a compressed format is posted with
-# its true type so the server's rejection names it, rather than mislabelled as
-# WAV and failing to decode.
+# Preserve the types used by the live route for unsupported containers.
 _CONTENT_TYPES: Mapping[str, str] = {
-    ".wav": "audio/wav",
-    ".pcm": "audio/pcm",
-    ".raw": "audio/pcm",
-    ".mp3": "audio/mpeg",
-    ".aac": "audio/aac",
-    ".mp4": "audio/mp4",
+    **CONTENT_TYPES,
     ".m4a": "audio/x-m4a",
-    ".ogg": "audio/ogg",
     ".opus": "audio/opus",
-    ".flac": "audio/flac",
-    ".webm": "audio/webm",
 }
 
 

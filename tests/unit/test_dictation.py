@@ -1,9 +1,9 @@
 """Tests for the threaded dictation client.
 
-Every entry point posts to the live route. Body-shape assertions go through
-`httpx.MockTransport`, which consumes the request stream the way a real
-transport does. `pytest_httpx` records the request without reading it on older
-httpx, so a body read after the call sees a spent generator or a closed file.
+Live upload tests use `httpx.MockTransport` to consume the request stream
+as a real transport would. On older httpx, `pytest_httpx` records the
+request without reading it, so a later read sees a spent generator or a
+closed file.
 """
 
 import email
@@ -30,7 +30,6 @@ from assemblyai.dictation.v1.models import (
 aai.settings.api_key = "test"
 
 LIVE_URL = f"{aai.settings.dictation_base_url}/v1/transcribe/live"
-BUFFERED_URL = f"{aai.settings.dictation_base_url}/v1/transcribe"
 WARM_URL = f"{aai.settings.dictation_base_url}/v1/warm"
 
 _OK_RESPONSE = {
@@ -113,17 +112,12 @@ def test_public_names_are_the_dictation_models_classes():
     assert aai.DictationWord is models.DictationWord
 
 
-def test_there_is_no_buffered_transcribe():
-    # Given the two clients
-    # Then neither exposes the buffered entry points: the live route is the
-    # only one the Dictation API markets, and the only one this client opens
+def test_finished_and_live_entry_points_are_explicit():
     for cls in (aai.DictationTranscriber, aai.AsyncDictationTranscriber):
-        assert not hasattr(cls, "transcribe")
+        assert hasattr(cls, "transcribe")
         assert not hasattr(cls, "transcribe_async")
         assert hasattr(cls, "transcribe_live")
         assert hasattr(cls, "open_live")
-    assert not hasattr(api, "ENDPOINT_TRANSCRIBE")
-    assert not hasattr(api, "transcribe")
 
 
 def test_sessions_are_exported_from_the_dictation_packages():
@@ -327,12 +321,7 @@ def test_transcribe_live_sends_raw_api_key_to_the_dictation_host(httpx_mock: HTT
     assert "X-AAI-Model" not in request.headers
 
 
-def test_complete_audio_goes_over_the_live_connection(httpx_mock: HTTPXMock):
-    """Bytes are a stream whose pieces are all ready at once.
-
-    There is one request shape in this client: a complete clip takes the live
-    endpoint and the chunked framing rather than a second, buffered path.
-    """
+def test_transcribe_live_still_streams_complete_audio(httpx_mock: HTTPXMock):
     _mock_ok(httpx_mock)
 
     result = aai.DictationTranscriber().transcribe_live(b"RIFFfake-wav-bytes")
@@ -1053,12 +1042,7 @@ def test_dictation_settings_defaults():
     assert settings.dictation_http_timeout == 300.0
 
 
-def test_the_buffered_endpoint_is_never_requested(httpx_mock: HTTPXMock):
-    """No entry point on this client posts to `/v1/transcribe`.
-
-    The service still serves the buffered route, but the live route is the
-    only one this client opens, whichever way audio is submitted.
-    """
+def test_live_methods_never_use_the_recording_endpoint(httpx_mock: HTTPXMock):
     for _ in range(4):  # one per request; older pytest-httpx has no is_reusable
         _mock_ok(httpx_mock)
 

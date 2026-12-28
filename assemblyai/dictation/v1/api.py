@@ -5,11 +5,10 @@ import httpx
 from ... import types
 from ..._multipart import AudioChunks, StreamingMultipartEncoder, iter_chunks
 from ...sync.v1.api import _error_from_response as _shared_error_from_response
+from ._recording import Recording
 from .models import DictationError, DictationResponse
 
-# The one endpoint this client posts audio to. The Dictation API serves it
-# under /v1 only (no unprefixed alias), and also at `/v1/transcribe/stream`,
-# the path it shipped under — but `live` is its name.
+ENDPOINT_TRANSCRIBE = "/v1/transcribe"
 ENDPOINT_TRANSCRIBE_LIVE = "/v1/transcribe/live"
 ENDPOINT_WARM = "/v1/warm"
 
@@ -31,6 +30,36 @@ def _error_from_response(response: httpx.Response) -> types.AssemblyAIError:
     )
 
 
+def _parse_response(response: httpx.Response) -> DictationResponse:
+    if response.status_code != httpx.codes.OK:
+        raise _error_from_response(response)
+
+    return DictationResponse.parse_obj(response.json())
+
+
+def transcribe(
+    client: httpx.Client,
+    *,
+    base_url: str,
+    recording: Recording,
+    timeout: float,
+) -> DictationResponse:
+    """Send a finished recording without reading the entire file into memory."""
+
+    def body() -> Iterator[bytes]:
+        yield recording.prefix
+        yield from iter_chunks(recording.chunks)
+        yield recording.suffix
+
+    response = client.post(
+        base_url.rstrip("/") + ENDPOINT_TRANSCRIBE,
+        content=body(),
+        headers=recording.headers,
+        timeout=timeout,
+    )
+    return _parse_response(response)
+
+
 def transcribe_live(
     client: httpx.Client,
     *,
@@ -49,7 +78,7 @@ def transcribe_live(
     server transcribes each speech segment as it lands, leaving only the final
     segment's inference (and the LLM pass, when one was asked for) to wait on
     once the caller stops speaking. Audio that is already complete travels the
-    same way, as a single chunk: there is one request shape in this client.
+    same way, as a single chunk, when passed to this live method.
 
     Args:
         client: the HTTP client (carries the `Authorization` header).
@@ -96,7 +125,4 @@ def transcribe_live(
         timeout=timeout,
     )
 
-    if response.status_code != httpx.codes.OK:
-        raise _error_from_response(response)
-
-    return DictationResponse.parse_obj(response.json())
+    return _parse_response(response)

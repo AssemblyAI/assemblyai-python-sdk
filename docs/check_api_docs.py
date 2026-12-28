@@ -36,6 +36,8 @@ PUBLIC_NAMES = (
 PUBLIC_MEMBERS = (
     "Transcriber.transcribe",
     "SyncTranscriber.transcribe",
+    "DictationTranscriber.transcribe",
+    "AsyncDictationTranscriber.transcribe",
     "DictationTranscriber.transcribe_live",
     "Diarizer.diarize",
     "LLMGateway.chat",
