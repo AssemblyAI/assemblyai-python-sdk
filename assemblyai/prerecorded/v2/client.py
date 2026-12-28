@@ -9,6 +9,7 @@ from typing import BinaryIO, List, Optional, Set, Tuple, Union
 from ... import api as _root_api
 from ... import client as _client
 from ... import types
+from ..._workers import WorkerPool
 from . import api
 from ._base import _BaseTranscriber, check_config, is_url
 from .transcript import Transcript
@@ -247,7 +248,7 @@ class Transcriber(_BaseTranscriber):
             else:
                 max_workers = max(1, cpu_count - 1)
 
-        self._executor = concurrent.futures.ThreadPoolExecutor(
+        self._executor = WorkerPool(
             max_workers=max_workers,
         )
 

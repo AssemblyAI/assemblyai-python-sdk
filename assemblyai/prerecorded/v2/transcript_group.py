@@ -9,6 +9,7 @@ from typing_extensions import Self
 
 from ... import client as _client
 from ... import types
+from ..._workers import WorkerPool
 from .transcript import Transcript
 
 # How many transcripts of a group are polled at once. Matches the cap the
@@ -98,7 +99,7 @@ class TranscriptGroup:
             transcript_ids=transcript_ids,
             client=self._client,
         )
-        self._executor = concurrent.futures.ThreadPoolExecutor()
+        self._executor = WorkerPool()
 
     @property
     def transcripts(self) -> List[Transcript]:
