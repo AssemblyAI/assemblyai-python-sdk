@@ -292,6 +292,8 @@ def attribute_turn(
     to the duration-weighted rollup. Mutates the enriched ``turn`` in place."""
     for w in turn.words:
         w.channel = attribute_word(w, timeline, dominance_ratio)
+        if w.channel_resolved:
+            w.channel_resolved = None
     turn.channel = roll_up_turn_channel(turn.words)
 
 
@@ -299,10 +301,10 @@ def resolve_unknown_channels_by_window(
     turn: DualChannelTurnEvent,
     resolution_window_words: int,
 ) -> None:
-    """Back-fill "unknown" words from the dominant non-"unknown" channel among
-    +/-N neighbor words in the same turn. Words with no resolved neighbors stay
-    "unknown"; confident decisions are never modified; resolved words are tagged
-    ``channel_resolved = True``."""
+    """Back-fill "unknown" words from the dominant directly attributed channel
+    among +/-N neighbor words in the same turn. Ties and gaps without direct
+    evidence stay "unknown". Inferred words are tagged ``channel_resolved = True``
+    and do not vote on other words."""
     words = turn.words
     mutated = False
     for i, target in enumerate(words):
@@ -314,8 +316,10 @@ def resolve_unknown_channels_by_window(
         for j in range(lo, hi + 1):
             if j == i:
                 continue
-            ch = words[j].channel
-            if not ch or ch == UNKNOWN_CHANNEL:
+            # Reusing a guess would let evidence travel beyond the window.
+            neighbor = words[j]
+            ch = neighbor.channel
+            if not ch or ch == UNKNOWN_CHANNEL or neighbor.channel_resolved:
                 continue
             tally[ch] = tally.get(ch, 0) + 1
         if not tally:
