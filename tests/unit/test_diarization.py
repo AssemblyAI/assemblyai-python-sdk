@@ -7,6 +7,7 @@ Every call posts one buffered multipart body (`config`, `transcript`,
 import email
 import io
 import json
+from types import MappingProxyType
 from typing import Any, Dict, List
 
 import httpx
@@ -177,6 +178,15 @@ def test_diarize_accepts_a_list_of_words(httpx_mock: HTTPXMock):
     assert _json_part(_sent(httpx_mock)["transcript"]) == {
         "words": [{"text": "hello", "confidence": 0.9}, _WORDS[1]]
     }
+
+
+def test_diarize_accepts_read_only_word_mappings(httpx_mock: HTTPXMock):
+    _mock_ok(httpx_mock)
+    words = [MappingProxyType(word) for word in _WORDS]
+
+    aai.Diarizer().diarize(b"RIFF", transcript=words)
+
+    assert _json_part(_sent(httpx_mock)["transcript"]) == {"words": _WORDS}
 
 
 def test_diarize_accepts_a_dict_of_sync_words(httpx_mock: HTTPXMock):
