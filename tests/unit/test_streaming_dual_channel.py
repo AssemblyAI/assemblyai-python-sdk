@@ -425,6 +425,26 @@ def test_channel_streamer_sends_mixed_mono():
     assert all(s == 1500 for s in out)
 
 
+def _live_source(client, sent_so_far, value):
+    """Three 100ms blocks, noting before each how many samples were sent."""
+    for _ in range(3):
+        sent_so_far.append(sum(len(b) // 2 for b in client.sent))
+        yield _pcm(value, 1600)
+
+
+def test_channel_streamer_sends_while_an_iterable_is_still_producing():
+    client = _FakeSyncClient()
+    mixer = ChannelStreamer(client, ["mic", "system"], sample_rate=SAMPLE_RATE)
+    mixer.stream("mic", _pcm(1000, 4800))
+
+    sent_so_far = []
+    mixer.stream("system", _live_source(client, sent_so_far, 2000))
+
+    # A live source may never end, so each block goes out before the next.
+    assert sent_so_far == [0, 1600, 3200]
+    assert b"".join(client.sent) == _pcm(1500, 4800)
+
+
 def test_channel_streamer_enriches_turn_on_mixer_handler():
     client = _FakeSyncClient()
     mixer = ChannelStreamer(client, ["mic", "system"], sample_rate=SAMPLE_RATE)
@@ -500,6 +520,19 @@ async def test_async_channel_streamer_sends_mixed_mono():
     out = array("h")
     out.frombytes(b"".join(client.sent))
     assert all(s == 1500 for s in out)
+
+
+@pytest.mark.asyncio
+async def test_async_channel_streamer_sends_while_an_iterable_is_still_producing():
+    client = _FakeAsyncClient()
+    mixer = AsyncChannelStreamer(client, ["mic", "system"], sample_rate=SAMPLE_RATE)
+    await mixer.stream("mic", _pcm(1000, 4800))
+
+    sent_so_far = []
+    await mixer.stream("system", _live_source(client, sent_so_far, 2000))
+
+    assert sent_so_far == [0, 1600, 3200]
+    assert b"".join(client.sent) == _pcm(1500, 4800)
 
 
 @pytest.mark.parametrize("order", [("mic", "system"), ("system", "mic")])
