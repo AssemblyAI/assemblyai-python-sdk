@@ -50,6 +50,29 @@ def _raise_for_status(
         )
 
 
+def _wrap_transport_error(
+    message: str,
+    error: httpx.HTTPError,
+) -> types.TranscriptError:
+    """
+    Wraps a transport failure as a `TranscriptError`, keeping the cause.
+
+    The group APIs report failures as `AssemblyAIError`s, so a raw `httpx`
+    exception cannot go into the list. `raise ... from error` chains the same
+    way but has to leave the handler to do it; setting `__cause__` reports the
+    timeout just as inspectable while keeping the failure collectable.
+
+    Args:
+        `message`: what failed, e.g. `failed to retrieve transcript abc`.
+        `error`: the transport error to chain.
+    """
+
+    wrapped = types.TranscriptError(f"{message}: {error}")
+    wrapped.__cause__ = error
+
+    return wrapped
+
+
 def is_url(data: str) -> bool:
     """Reports whether `data` is an HTTP audio URL rather than a local path."""
 

@@ -1,6 +1,8 @@
 import copy
 import json
 import os
+import re
+import time
 from unittest.mock import mock_open, patch
 from urllib.parse import urlencode
 
@@ -641,6 +643,206 @@ def test_transcribe_group_urls_fails_during_polling(httpx_mock: HTTPXMock):
     # Check whether the error message is correct
     assert "failed to retrieve transcript" in str(failures[0])
     assert failures[0].status_code == httpx.codes.INTERNAL_SERVER_ERROR
+
+
+def _mock_group_transcripts(
+    httpx_mock: HTTPXMock,
+    audio_urls,
+    delays,
+    *,
+    create_errors=None,
+    poll_errors=None,
+    mock_poll=True,
+):
+    """
+    Mocks the create and poll endpoints for `audio_urls`.
+
+    Each input answers from its own transcript, sleeping `delays[index]`
+    seconds first. Responses are keyed on the request (its audio URL or
+    transcript id) rather than on arrival order, so concurrent workers cannot
+    swap inputs. `create_errors` / `poll_errors` map an input index to an
+    exception raised at that stage. Set `mock_poll=False` when the call is
+    expected to raise before polling starts.
+    """
+
+    create_errors = create_errors or {}
+    poll_errors = poll_errors or {}
+
+    responses = {}
+    for index, audio_url in enumerate(audio_urls):
+        response = factories.generate_dict_factory(
+            factories.TranscriptCompletedResponseFactory
+        )()
+        response["id"] = f"transcript-{index}"
+        response["audio_url"] = audio_url
+        responses[response["id"]] = response
+
+    def create_transcript(request: httpx.Request) -> httpx.Response:
+        audio_url = json.loads(request.content.decode())["audio_url"]
+        index = audio_urls.index(audio_url)
+
+        if index in create_errors:
+            raise create_errors[index]
+
+        time.sleep(delays[index])
+        return httpx.Response(httpx.codes.OK, json=responses[f"transcript-{index}"])
+
+    def retrieve_transcript(request: httpx.Request) -> httpx.Response:
+        transcript_id = request.url.path.rsplit("/", 1)[-1]
+        index = audio_urls.index(responses[transcript_id]["audio_url"])
+
+        if index in poll_errors:
+            raise poll_errors[index]
+
+        time.sleep(delays[index])
+        return httpx.Response(httpx.codes.OK, json=responses[transcript_id])
+
+    transcript_url = f"{aai.settings.base_url}{ENDPOINT_TRANSCRIPT}"
+    httpx_mock.add_callback(
+        create_transcript,
+        url=transcript_url,
+        method="POST",
+    )
+    if mock_poll:
+        httpx_mock.add_callback(
+            retrieve_transcript,
+            url=re.compile(rf"{re.escape(transcript_url)}/.+"),
+            method="GET",
+        )
+
+    return responses
+
+
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+def test_transcribe_group_preserves_input_order(httpx_mock: HTTPXMock):
+    """
+    The group must come back in the order of `data`, even when the workers
+    finish in the opposite order.
+    """
+
+    audio_urls = [f"https://example.org/{index}.wav" for index in range(12)]
+    # Input 0 is the slowest, so the server finishes them in reverse order.
+    delays = [(len(audio_urls) - index) * 0.003 for index in range(len(audio_urls))]
+
+    _mock_group_transcripts(httpx_mock, audio_urls, delays)
+
+    transcript_group = aai.Transcriber().transcribe_group(audio_urls)
+
+    assert [transcript.id for transcript in transcript_group] == [
+        f"transcript-{index}" for index in range(len(audio_urls))
+    ]
+
+
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+def test_transcribe_group_reports_poll_transport_error(httpx_mock: HTTPXMock):
+    """
+    A transport error while polling belongs in `failures`: the caller still
+    gets the group, in input order, and the poll timeout is chained as the
+    cause.
+    """
+
+    audio_urls = [f"https://example.org/{index}.wav" for index in range(3)]
+    timed_out = httpx.ReadTimeout("the read timed out")
+
+    _mock_group_transcripts(
+        httpx_mock,
+        audio_urls,
+        [0.0] * len(audio_urls),
+        poll_errors={1: timed_out},
+    )
+
+    transcript_group, failures = aai.Transcriber().transcribe_group(
+        audio_urls, return_failures=True
+    )
+
+    assert [transcript.id for transcript in transcript_group] == [
+        "transcript-0",
+        "transcript-2",
+    ]
+    assert len(failures) == 1
+    assert isinstance(failures[0], aai.TranscriptError)
+    assert failures[0].__cause__ is timed_out
+
+
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+def test_transcribe_group_raises_poll_transport_error_without_return_failures(
+    httpx_mock: HTTPXMock,
+):
+    """
+    Without `return_failures`, a transport error while polling is re-raised
+    rather than silently dropping the transcript and returning a partial group.
+    """
+
+    audio_urls = [f"https://example.org/{index}.wav" for index in range(3)]
+    timed_out = httpx.ReadTimeout("the read timed out")
+
+    _mock_group_transcripts(
+        httpx_mock,
+        audio_urls,
+        [0.0] * len(audio_urls),
+        poll_errors={1: timed_out},
+    )
+
+    with pytest.raises(httpx.ReadTimeout) as exc_info:
+        aai.Transcriber().transcribe_group(audio_urls, return_failures=False)
+
+    assert exc_info.value is timed_out
+
+
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+def test_transcribe_group_reports_submit_transport_error(httpx_mock: HTTPXMock):
+    """
+    A transport error during submission is reported like a polling one, and
+    the transcripts that were already submitted still come back.
+    """
+
+    audio_urls = [f"https://example.org/{index}.wav" for index in range(3)]
+    unreachable = httpx.ConnectError("the connection failed")
+
+    _mock_group_transcripts(
+        httpx_mock,
+        audio_urls,
+        [0.0] * len(audio_urls),
+        create_errors={1: unreachable},
+    )
+
+    transcript_group, failures = aai.Transcriber().transcribe_group(
+        audio_urls, return_failures=True
+    )
+
+    assert [transcript.id for transcript in transcript_group] == [
+        "transcript-0",
+        "transcript-2",
+    ]
+    assert len(failures) == 1
+    assert isinstance(failures[0], aai.TranscriptError)
+    assert failures[0].__cause__ is unreachable
+
+
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+def test_transcribe_group_raises_submit_transport_error_without_return_failures(
+    httpx_mock: HTTPXMock,
+):
+    """
+    Without `return_failures`, a transport error during submission is
+    re-raised instead of being silently dropped.
+    """
+
+    audio_urls = [f"https://example.org/{index}.wav" for index in range(3)]
+    unreachable = httpx.ConnectError("the connection failed")
+
+    _mock_group_transcripts(
+        httpx_mock,
+        audio_urls,
+        [0.0] * len(audio_urls),
+        create_errors={1: unreachable},
+        mock_poll=False,
+    )
+
+    with pytest.raises(httpx.ConnectError) as exc_info:
+        aai.Transcriber().transcribe_group(audio_urls, return_failures=False)
+
+    assert exc_info.value is unreachable
 
 
 def test_transcribe_async_url_succeeds(httpx_mock: HTTPXMock):
