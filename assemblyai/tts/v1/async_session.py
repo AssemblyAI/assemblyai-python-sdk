@@ -274,9 +274,15 @@ class AsyncTTSSession:
     async def flush(self) -> int:
         """Concludes the current request and returns its `flush_id`."""
 
+        connection = self._queue  # a reconnect during the send resets the ids
         flush_id = self._next_flush_id
         self._next_flush_id += 1
-        await self._send({"type": "Flush"})
+        try:
+            await self._send({"type": "Flush"})
+        except Exception:  # a refused send takes no id
+            if self._queue is connection:
+                self._next_flush_id -= 1
+            raise
         return flush_id
 
     async def cancel(self) -> None:

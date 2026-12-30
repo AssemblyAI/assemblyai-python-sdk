@@ -340,9 +340,15 @@ class TTSSession:
         id. Flushes can be pipelined; the audio comes in order.
         """
         with self._send_lock:
+            connection = self._queue  # a reconnect during the send resets the ids
             flush_id = self._next_flush_id
             self._next_flush_id += 1
-            self._send({"type": "Flush"})
+            try:
+                self._send({"type": "Flush"})
+            except Exception:  # a refused send takes no id
+                if self._queue is connection:
+                    self._next_flush_id -= 1
+                raise
         return flush_id
 
     def cancel(self) -> None:

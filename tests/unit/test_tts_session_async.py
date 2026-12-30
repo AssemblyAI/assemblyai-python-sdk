@@ -883,3 +883,32 @@ async def test_a_connect_timeout_above_the_websockets_default_reaches_websockets
     # Then: websockets bounds the handshake by connect_timeout, not its default
     [(_, kwargs)] = calls
     assert kwargs["open_timeout"] == 20.0
+
+
+async def test_a_refused_flush_leaves_the_received_audio_readable(server):
+    chunks = []
+    async with aai.AsyncTTSSession() as session:
+        await session.generate("Hi.")
+        server.push({"type": "Audio", "audio": "SGku", "flush_id": 0})
+        server.close_on_next_send(1012)
+        with pytest.raises(aai.TTSError):
+            await session.flush()
+        with pytest.raises(aai.TTSError):
+            async for chunk in session.audio():
+                chunks.append(chunk)
+
+    assert chunks == [b"Hi."]
+
+
+async def test_a_refused_cancel_still_ends_the_iteration(server):
+    server.answer_flush = False
+    async with aai.AsyncTTSSession() as session:
+        audio = session.audio(await session.flush())
+        for _ in range(2):
+            server.push({"type": "Audio", "audio": "SGku", "flush_id": 0})
+        assert await audio.__anext__() == b"Hi."
+        server.close_on_next_send(1012)
+        with pytest.raises(aai.TTSError):
+            await session.cancel()
+
+        assert await _drain(audio) == []

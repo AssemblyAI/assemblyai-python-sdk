@@ -1276,3 +1276,47 @@ def test_a_session_over_ws_passes_no_tls_context(mocker, monkeypatch):
     [(uri, kwargs)] = calls
     assert uri.startswith("ws://localhost:8080/v1/ws?")
     assert not {"ssl", "ssl_context"} & kwargs.keys()
+
+
+def test_a_refused_flush_leaves_the_received_audio_readable(server):
+    chunks = []
+    with aai.TTSSession() as session:
+        session.generate("Hi.")
+        server.push({"type": "Audio", "audio": "SGku", "flush_id": 0})
+        server.close_on_next_send(1012)
+        with pytest.raises(aai.TTSError):
+            session.flush()
+        with pytest.raises(aai.TTSError):
+            for chunk in session.audio():
+                chunks.append(chunk)
+
+    assert chunks == [b"Hi."]
+
+
+def test_a_refused_cancel_still_ends_the_iteration(server):
+    server.answer_flush = False
+    with aai.TTSSession() as session:
+        audio = session.audio(session.flush())
+        for _ in range(2):
+            server.push({"type": "Audio", "audio": "SGku", "flush_id": 0})
+        assert next(audio) == b"Hi."
+        server.close_on_next_send(1012)
+        with pytest.raises(aai.TTSError):
+            session.cancel()
+
+        assert list(audio) == []
+
+
+def test_a_refused_flush_after_a_reconnect_keeps_the_new_ids(server, mocker):
+    session = aai.TTSSession()
+
+    def reconnect_then_refuse(frame):
+        session._reset()  # connect() from another thread during the send
+        raise RuntimeError("refused")
+
+    mocker.patch.object(session, "_send", reconnect_then_refuse)
+
+    with pytest.raises(RuntimeError, match="refused"):
+        session.flush()
+
+    assert session._next_flush_id == 0
