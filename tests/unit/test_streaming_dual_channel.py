@@ -5,7 +5,9 @@ unknown-channel resolution, the mono mixer) and the sync/async coordinators
 against a fake client. No network I/O.
 """
 
+import asyncio
 import sys
+import threading
 from array import array
 
 import pytest
@@ -377,6 +379,18 @@ class _FakeSyncClient:
             handler(self, turn)
 
 
+class _ThreadSafeFakeSyncClient(_FakeSyncClient):
+    """``ChannelStreamer.stream`` from two capture threads hits ``client.stream`` concurrently."""
+
+    def __init__(self):
+        super().__init__()
+        self._sent_lock = threading.Lock()
+
+    def stream(self, data):
+        with self._sent_lock:
+            super().stream(data)
+
+
 class _FakeAsyncClient(_FakeSyncClient):
     async def stream(self, data):  # type: ignore[override]
         self.sent.append(data)
@@ -423,6 +437,44 @@ def test_channel_streamer_sends_mixed_mono():
     out = array("h")
     out.frombytes(b"".join(client.sent))
     assert all(s == 1500 for s in out)
+
+
+def test_channel_streamer_concurrent_stream_mixes_both_channels():
+    """Two live sources fed from capture callbacks must mix, not tear (#388)."""
+
+    block = 1600  # 100 ms
+    n_blocks = 200  # 20 s per channel if sequential
+    mixed = round((3000 + 6000) / 2)
+
+    def run(concurrent: bool):
+        client = _ThreadSafeFakeSyncClient()
+        mixer = ChannelStreamer(client, ["mic", "system"], sample_rate=SAMPLE_RATE)
+
+        def feed(channel, value):
+            pcm = _pcm(value, block)
+            for _ in range(n_blocks):
+                mixer.stream(channel, pcm)
+
+        if concurrent:
+            t1 = threading.Thread(target=feed, args=("mic", 3000))
+            t2 = threading.Thread(target=feed, args=("system", 6000))
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+        else:
+            feed("mic", 3000)
+            feed("system", 6000)
+
+        mixer.flush()
+        out = array("h")
+        out.frombytes(b"".join(client.sent))
+        return len(out) / SAMPLE_RATE, all(s == mixed for s in out)
+
+    seq_seconds, seq_all_mixed = run(False)
+    conc_seconds, conc_all_mixed = run(True)
+    assert seq_seconds == 20.0 and seq_all_mixed
+    assert conc_seconds == 20.0 and conc_all_mixed
 
 
 def test_channel_streamer_enriches_turn_on_mixer_handler():
@@ -489,6 +541,38 @@ def test_channel_streamer_invokes_vad_callback():
     assert frames[0].channel == "mic"
 
 
+def test_channel_streamer_on_vad_close_channel_does_not_deadlock():
+    """``on_vad`` may call back into the streamer; ``stream()`` must return."""
+    client = _FakeSyncClient()
+    closed = []
+
+    def on_vad(frame):
+        streamer.close_channel("system")
+        closed.append(frame.channel)
+
+    streamer = ChannelStreamer(
+        client, ["mic", "system"], sample_rate=16000, on_vad=on_vad
+    )
+
+    finished = threading.Event()
+    errors = []
+
+    def run():
+        try:
+            streamer.stream("mic", bytes(3200))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout=2)
+    assert finished.is_set(), "stream() deadlocked when on_vad closed a channel"
+    assert not errors
+    assert closed
+
+
 @pytest.mark.asyncio
 async def test_async_channel_streamer_sends_mixed_mono():
     client = _FakeAsyncClient()
@@ -500,6 +584,45 @@ async def test_async_channel_streamer_sends_mixed_mono():
     out = array("h")
     out.frombytes(b"".join(client.sent))
     assert all(s == 1500 for s in out)
+
+
+def test_async_channel_streamer_on_vad_close_channel_does_not_deadlock():
+    """``on_vad`` may call back into the mixer; ``stream()`` must return.
+
+    ``asyncio.wait_for`` cannot interrupt a blocking ``Lock.acquire()``, so the
+    coroutine runs on a worker thread with a join timeout.
+    """
+    client = _FakeAsyncClient()
+    closed = []
+
+    def on_vad(frame):
+        # ``AsyncChannelStreamer.close_channel`` is a coroutine, so a sync
+        # callback re-enters through the mixer — the path that deadlocked
+        # while ``ingest`` held the lock.
+        streamer._mixer.close_channel("system")
+        closed.append(frame.channel)
+
+    streamer = AsyncChannelStreamer(
+        client, ["mic", "system"], sample_rate=16000, on_vad=on_vad
+    )
+
+    finished = threading.Event()
+    errors = []
+
+    def run():
+        try:
+            asyncio.run(streamer.stream("mic", bytes(3200)))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout=2)
+    assert finished.is_set(), "stream() deadlocked when on_vad closed a channel"
+    assert not errors
+    assert closed
 
 
 @pytest.mark.parametrize("order", [("mic", "system"), ("system", "mic")])
