@@ -36,6 +36,9 @@ def _dump(model: Any) -> Any:
         return model.model_dump(exclude_none=True)
     if hasattr(model, "dict"):
         return model.dict(exclude_none=True)
+    # json.dumps only handles dicts, but TranscriptInput accepts any Mapping.
+    if not isinstance(model, dict) and isinstance(model, Mapping):
+        return dict(model)
     return model
 
 
