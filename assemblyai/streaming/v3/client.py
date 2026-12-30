@@ -3,6 +3,7 @@ import logging
 import queue
 import threading
 import time
+import weakref
 from typing import Any, Dict, Generator, Iterable, Optional, Union
 from urllib.parse import urlsplit
 
@@ -52,6 +53,30 @@ _WS_SSL_KW = (
     "ssl" if "ssl" in inspect.signature(_ws_sync_connect).parameters else "ssl_context"
 )
 
+# Threads that only serve a streaming session, across all clients. On their own
+# they are no reason to keep a program running.
+_SESSION_THREADS: "weakref.WeakSet[threading.Thread]" = weakref.WeakSet()
+
+# How long after the last message from the caller a session counts as unused,
+# once the program has ended. Until then a daemon thread or an audio library's
+# callback may still be streaming.
+_UNUSED_AFTER_SECONDS = 2.0
+
+
+def _program_ended() -> bool:
+    """Whether the main thread and every other non-daemon thread have finished,
+    leaving only session threads for the interpreter to wait on."""
+    # `main_thread()` alone isn't enough: before Python 3.13 it is the thread
+    # that first imported `threading`, which an embedding host may have ended.
+    if threading.main_thread().is_alive() or not getattr(
+        threading, "_SHUTTING_DOWN", True
+    ):
+        return False
+    return not any(
+        thread.is_alive() and not thread.daemon and thread not in _SESSION_THREADS
+        for thread in threading.enumerate()
+    )
+
 
 def websocket_connect(uri: str, **kwargs: Any) -> ClientConnection:
     """Open a sync websocket connection with ``websockets.sync.client.connect``.
@@ -93,7 +118,7 @@ class RealTimeTranscriber(_BaseStreamingClient):
 
         self._write_queue: queue.Queue[OperationMessage] = queue.Queue()
         self._write_thread = threading.Thread(target=self._write_message)
-        self._read_thread = threading.Thread(target=self._read_message)
+        self._read_thread = threading.Thread(target=self._run_read_loop)
         self._stop_event = threading.Event()
         self._connect_lock = threading.Lock()
         self._connect_started = False
@@ -102,6 +127,7 @@ class RealTimeTranscriber(_BaseStreamingClient):
         # is provided by `_stop_event.set()` (write side) + `recv(timeout=1)`
         # (read side), which together give a happens-before within ~1s.
         self._pending_close_error: Optional[Exception] = None
+        self._last_used = 0.0
 
     def connect(self, params: RealTimeParameters) -> None:
         """Open the WebSocket session and start the read/write threads.
@@ -113,6 +139,8 @@ class RealTimeTranscriber(_BaseStreamingClient):
         error, etc.) ``Error`` is dispatched to any
         ``on(RealTimeEvents.Error, ...)`` handler rather than raised, so
         registration order matters: call ``on()`` before ``connect()``.
+
+        Returns without opening a session if ``disconnect()`` was called.
 
         Each instance is single-use, including after a failed handshake.
         Create a new instance for a new connection.
@@ -134,6 +162,9 @@ class RealTimeTranscriber(_BaseStreamingClient):
         options = self._options
 
         for attempt in range(options.max_connection_retries + 1):
+            if self._stop_event.is_set():
+                logger.debug("Disconnected before the connection opened")
+                return
             try:
                 self._websocket = websocket_connect(
                     uri,
@@ -173,6 +204,19 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 self._report_connection_closed(exc)
                 return
 
+        # disconnect() may have run during the handshake, when there was no
+        # socket for it to close yet.
+        if self._stop_event.is_set():
+            self._close_websocket()
+            return
+
+        _SESSION_THREADS.update((self._write_thread, self._read_thread))
+        # Not a daemon thread before websockets 13.
+        receiver = getattr(self._websocket, "recv_events_thread", None)
+        if isinstance(receiver, threading.Thread):
+            _SESSION_THREADS.add(receiver)
+
+        self._last_used = time.monotonic()
         try:
             self._write_thread.start()
             self._read_thread.start()
@@ -190,6 +234,13 @@ class RealTimeTranscriber(_BaseStreamingClient):
         seconds for the server's ``TerminationEvent`` (which reports total
         audio duration). Without ``terminate=True`` the WebSocket is closed
         without notifying the server.
+
+        Called while ``connect()`` is still running, it makes ``connect()``
+        return without leaving a session open.
+
+        If the program ends without calling this, normally or on an exception,
+        its open sessions are closed as with ``terminate=True`` once no audio
+        has been sent for 2 seconds.
         """
         # Enqueue Terminate even when stop is already set: `_write_message`
         # bypasses the stop gate for TerminateSession so the frame still
@@ -246,19 +297,19 @@ class RealTimeTranscriber(_BaseStreamingClient):
             return
 
         if isinstance(data, (bytes, bytearray, memoryview)):
-            self._write_queue.put(bytes(data))
+            self._enqueue(bytes(data))
             return
 
         for chunk in data:
             if self._stop_event.is_set():
                 return
-            self._write_queue.put(_as_bytes_chunk(chunk))
+            self._enqueue(_as_bytes_chunk(chunk))
 
     def set_params(self, params: RealTimeSessionParameters):
         message_dict = _normalize_min_turn_silence(_dump_model(params))
         _warn_connect_only_session_params(message_dict)
         message = UpdateConfiguration(**message_dict)
-        self._write_queue.put(message)
+        self._enqueue(message)
 
     def update_configuration(self, **kwargs: Any) -> None:
         """Keyword form of `set_params`: `update_configuration(mode="manual")`
@@ -267,10 +318,14 @@ class RealTimeTranscriber(_BaseStreamingClient):
 
     def force_endpoint(self):
         message = ForceEndpoint()
-        self._write_queue.put(message)
+        self._enqueue(message)
 
     def keep_alive(self):
         message = KeepAlive()
+        self._enqueue(message)
+
+    def _enqueue(self, message: OperationMessage) -> None:
+        self._last_used = time.monotonic()
         self._write_queue.put(message)
 
     def _write_message(self) -> None:
@@ -309,15 +364,42 @@ class RealTimeTranscriber(_BaseStreamingClient):
             if is_terminate:
                 return
 
+    def _run_read_loop(self) -> None:
+        try:
+            self._read_message()
+        except BaseException:
+            # Such as sys.exit() in a handler: without a reader, nothing else
+            # would end the session.
+            self._stop_event.set()
+            self._close_websocket()
+            raise
+
     def _read_message(self) -> None:
+        exit_deadline: Optional[float] = None
         while True:
             if not self._websocket:
                 raise ValueError("Not connected to the WebSocket server")
+
+            # Nobody is left to call disconnect(): end the session here, or
+            # this thread would keep the process, and the session, open.
+            if exit_deadline is None:
+                unused_for = time.monotonic() - self._last_used
+                if (
+                    unused_for >= _UNUSED_AFTER_SECONDS
+                    and not self._stop_event.is_set()
+                    and _program_ended()
+                ):
+                    self._write_queue.put(TerminateSession())
+                    exit_deadline = time.monotonic() + self._options.terminate_timeout
+            elif time.monotonic() >= exit_deadline:
+                self._stop_event.set()
 
             # After a write-thread close, keep reading past stop: recv() still
             # returns the frames received before the close (a final Turn, the
             # server's Error) and then raises the close itself.
             if self._stop_event.is_set() and self._pending_close_error is None:
+                if exit_deadline is not None:
+                    self._close_websocket()
                 return
 
             try:
@@ -340,6 +422,10 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 self._handle_warning(message)
             elif message:
                 self._handle_message(message)
+
+            # The last turns are still arriving: wait for the next one.
+            if exit_deadline is not None:
+                exit_deadline = time.monotonic() + self._options.terminate_timeout
 
     def _handle_message(self, message: EventMessage) -> None:
         if isinstance(message, TerminationEvent):
