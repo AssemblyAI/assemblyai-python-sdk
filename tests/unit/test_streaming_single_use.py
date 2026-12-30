@@ -1,3 +1,4 @@
+import asyncio
 import json
 import queue
 import threading
@@ -8,6 +9,7 @@ import pytest
 from websockets.exceptions import InvalidStatus
 
 from assemblyai.streaming.v3 import (
+    AsyncRealTimeTranscriber,
     RealTimeEvents,
     RealTimeParameters,
     RealTimeTranscriber,
@@ -171,3 +173,183 @@ def test_thread_start_failure_closes_owned_socket(client, mocker, thread_name):
     with pytest.raises(RuntimeError, match="create a new instance"):
         client.connect(params())
     assert connect.call_count == 1
+
+
+class AsyncSocket:
+    def __init__(self):
+        self.incoming: asyncio.Queue = asyncio.Queue()
+        self.incoming.put_nowait(
+            json.dumps(
+                {
+                    "type": "Begin",
+                    "id": "offline-async-session",
+                    "expires_at": "2030-01-01T00:00:00Z",
+                }
+            )
+        )
+        self.sent = []
+        self.audio_sent = asyncio.Event()
+        self.closed = False
+
+    async def recv(self):
+        return await self.incoming.get()
+
+    async def send(self, data):
+        assert not self.closed
+        self.sent.append(data)
+        if isinstance(data, bytes):
+            self.audio_sent.set()
+        elif json.loads(data)["type"] == "Terminate":
+            self.incoming.put_nowait(json.dumps({"type": "Termination"}))
+
+    async def close(self):
+        self.closed = True
+
+
+def _make_async_client(max_connection_retries: int = 0) -> AsyncRealTimeTranscriber:
+    return AsyncRealTimeTranscriber(
+        RealTimeTranscriberOptions(
+            api_key="offline-test",
+            max_connection_retries=max_connection_retries,
+            connection_retry_delay=0,
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect_first", [False, True])
+async def test_async_repeated_connect_does_not_allocate_socket(
+    mocker, disconnect_first
+):
+    client = _make_async_client()
+    socket = AsyncSocket()
+
+    async def fake_connect(*args, **kwargs):
+        return socket
+
+    connect = mocker.patch(
+        "assemblyai.streaming.v3.async_client.websocket_connect_async",
+        side_effect=fake_connect,
+    )
+    begun = asyncio.Event()
+    client.on(RealTimeEvents.Begin, lambda c, e: begun.set())
+    await client.connect(params())
+    await asyncio.wait_for(begun.wait(), timeout=2)
+    await client.stream(b"\0" * 3200)
+    await asyncio.wait_for(socket.audio_sent.wait(), timeout=2)
+    assert socket.sent == [b"\0" * 3200]
+    if disconnect_first:
+        await client.disconnect()
+        assert socket.closed
+    with pytest.raises(RuntimeError, match="create a new instance"):
+        await client.connect(params())
+    assert connect.call_count == 1
+    await client.disconnect()
+    assert socket.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("offline timeout"), InvalidStatus(SimpleNamespace(status_code=401))],
+)
+async def test_async_failed_handshake_consumes_client(mocker, failure):
+    client = _make_async_client()
+
+    async def fake_connect(*args, **kwargs):
+        raise failure
+
+    connect = mocker.patch(
+        "assemblyai.streaming.v3.async_client.websocket_connect_async",
+        side_effect=fake_connect,
+    )
+    errors = []
+    client.on(RealTimeEvents.Error, lambda c, e: errors.append(e))
+    await client.connect(params())
+    assert len(errors) == 1
+    with pytest.raises(RuntimeError, match="create a new instance"):
+        await client.connect(params())
+    assert connect.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_async_concurrent_connect_reserves_before_handshake(mocker):
+    client = _make_async_client()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    socket = AsyncSocket()
+
+    async def handshake(*args, **kwargs):
+        assert not entered.is_set(), "unexpected second handshake"
+        entered.set()
+        await asyncio.wait_for(release.wait(), timeout=2)
+        return socket
+
+    connect = mocker.patch(
+        "assemblyai.streaming.v3.async_client.websocket_connect_async",
+        side_effect=handshake,
+    )
+    first = asyncio.create_task(client.connect(params()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        with pytest.raises(RuntimeError, match="create a new instance"):
+            await client.connect(params())
+    finally:
+        release.set()
+        await asyncio.wait_for(first, timeout=3)
+    assert connect.call_count == 1
+    await client.disconnect()
+    assert socket.closed
+
+
+@pytest.mark.asyncio
+async def test_async_internal_handshake_retry_still_streams(mocker):
+    client = _make_async_client(max_connection_retries=1)
+    socket = AsyncSocket()
+    attempts = 0
+
+    async def flaky_connect(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise TimeoutError("offline timeout")
+        return socket
+
+    connect = mocker.patch(
+        "assemblyai.streaming.v3.async_client.websocket_connect_async",
+        side_effect=flaky_connect,
+    )
+    terminated = asyncio.Event()
+    client.on(RealTimeEvents.Termination, lambda c, e: terminated.set())
+    await client.connect(params())
+    await client.stream(b"\0" * 3200)
+    await asyncio.wait_for(socket.audio_sent.wait(), timeout=2)
+    await client.disconnect(terminate=True)
+    assert terminated.is_set()
+    assert socket.closed
+    assert connect.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_async_cancelled_handshake_consumes_client(mocker):
+    client = _make_async_client()
+    entered = asyncio.Event()
+    never = asyncio.Event()
+
+    async def hanging_handshake(*args, **kwargs):
+        entered.set()
+        await never.wait()
+
+    connect = mocker.patch(
+        "assemblyai.streaming.v3.async_client.websocket_connect_async",
+        side_effect=hanging_handshake,
+    )
+    task = asyncio.create_task(client.connect(params()))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    with pytest.raises(RuntimeError, match="create a new instance"):
+        await client.connect(params())
+    assert connect.call_count == 1
+    await client.disconnect()

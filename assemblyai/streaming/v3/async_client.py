@@ -157,14 +157,15 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
         self._stop_event: Optional[asyncio.Event] = None
         self._read_task: Optional[asyncio.Task] = None
         self._write_task: Optional[asyncio.Task] = None
+        self._connect_started = False
 
     async def connect(self, params: RealTimeParameters) -> None:
-        # Single-use: a client whose connection went down (success or
-        # handshake failure) sets ``_connection_closed_reported``; reusing
-        # it would yield a silently dead read/write loop because
-        # ``_stop_event`` is already set.
+        # Single-use: reserve before the handshake (no await between check and
+        # set) so concurrent callers cannot race into two sockets or overwrite
+        # ``_write_queue`` / ``_stop_event``.
         already_used = (
-            self._websocket is not None
+            self._connect_started
+            or self._websocket is not None
             or self._connection_closed_reported
             or (self._read_task is not None and not self._read_task.done())
         )
@@ -173,6 +174,7 @@ class AsyncRealTimeTranscriber(_BaseStreamingClient):
                 "AsyncRealTimeTranscriber has already been connected; "
                 "create a new instance for a new connection."
             )
+        self._connect_started = True
 
         self._write_queue = asyncio.Queue()
         self._stop_event = asyncio.Event()
