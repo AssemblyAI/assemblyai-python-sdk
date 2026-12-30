@@ -670,12 +670,13 @@ class ChannelStreamer(_BaseChannelStreamer):
                 logger.exception("dual-channel on_turn handler raised")
 
     def stream(self, channel: str, data: Union[bytes, Iterable[bytes]]) -> None:
-        """Ingest PCM for ``channel``, then send whatever can now be mixed."""
+        """Ingest PCM for ``channel``, sending whatever can be mixed after each
+        chunk, so a live iterable is streamed as it produces audio."""
         self._check_channel(channel)
         for chunk in self._as_chunks(data):
             self._mixer.ingest(channel, chunk, on_vad=self._on_vad)
-        for mixed in self._mixer.drain():
-            self._client.stream(mixed)
+            for mixed in self._mixer.drain():
+                self._client.stream(mixed)
 
     def close_channel(self, channel: str) -> None:
         """Signal that ``channel``'s source has ended; the session keeps
@@ -729,8 +730,8 @@ class AsyncChannelStreamer(_BaseChannelStreamer):
         self._check_channel(channel)
         for chunk in self._as_chunks(data):
             self._mixer.ingest(channel, chunk, on_vad=self._on_vad)
-        for mixed in self._mixer.drain():
-            await self._client.stream(mixed)
+            for mixed in self._mixer.drain():
+                await self._client.stream(mixed)
 
     async def close_channel(self, channel: str) -> None:
         """Signal that ``channel``'s source has ended; the session keeps
