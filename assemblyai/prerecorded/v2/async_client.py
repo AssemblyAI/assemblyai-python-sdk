@@ -32,6 +32,9 @@ AudioSource = Union[str, bytes, bytearray, "os.PathLike[str]", BinaryIO]
 # Read this much per thread hop when streaming a file off disk into an upload.
 _UPLOAD_CHUNK_SIZE = 1024 * 1024
 
+# Write this much at once when uploading audio that is already in memory.
+_BYTES_CHUNK_SIZE = 64 * 1024
+
 # Matches the thread-pool size the sync `Transcriber` uses for group submissions.
 _DEFAULT_MAX_CONCURRENCY = 8
 
@@ -82,9 +85,21 @@ async def _aiter_path(
         await _run_in_thread(audio_file.close)
 
 
+async def _aiter_bytes(data: bytes) -> AsyncGenerator[bytes, None]:
+    """
+    Yields `data` in chunks.
+
+    httpx sends plain `bytes` with a single write, which has to finish within
+    `http_timeout` and encrypts all of it on the event loop.
+    """
+
+    for start in range(0, len(data), _BYTES_CHUNK_SIZE):
+        yield data[start : start + _BYTES_CHUNK_SIZE]
+
+
 def _upload_request(
     data: AudioSource,
-) -> Tuple[Union[bytes, AsyncGenerator[bytes, None]], Dict[str, str]]:
+) -> Tuple[AsyncGenerator[bytes, None], Dict[str, str]]:
     """
     Turns audio into an upload body and the headers that describe it.
 
@@ -94,15 +109,18 @@ def _upload_request(
     Returns: `(content, headers)`.
     """
 
-    if isinstance(data, (bytes, bytearray)):
-        # httpx derives Content-Length from bytes on its own.
-        return bytes(data), {}
+    length: Optional[int]
 
-    if isinstance(data, (str, os.PathLike)):
+    if isinstance(data, (bytes, bytearray)):
+        # Copies a `bytearray`, which the caller may change during the upload.
+        audio = bytes(data)
+        content = _aiter_bytes(audio)
+        length = len(audio)
+    elif isinstance(data, (str, os.PathLike)):
         path = os.fspath(data)
-        content: Union[bytes, AsyncGenerator[bytes, None]] = _aiter_path(path)
+        content = _aiter_path(path)
         try:
-            length: Optional[int] = os.path.getsize(path)
+            length = os.path.getsize(path)
         except OSError:
             length = None
     elif hasattr(data, "read"):
@@ -216,8 +234,7 @@ class AsyncTranscriber(_BaseTranscriber):
                 headers=headers,
             )
         finally:
-            if not isinstance(content, bytes):
-                await content.aclose()
+            await content.aclose()
 
     async def submit(
         self,
