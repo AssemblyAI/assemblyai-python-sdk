@@ -256,6 +256,7 @@ class SpeechModel(str, Enum):
     universal_streaming_english = "universal-streaming-english"
     u3_rt_pro = "u3-rt-pro"
     u3_rt_pro_beta_1 = "u3-rt-pro-beta-1"
+    # Deprecated: retires March 31, 2027. Use assemblyai_stt_3_7_realtime instead
     whisper_rt = "whisper-rt"
     universal_3_5_pro = "universal-3-5-pro"
     universal_3_6 = "universal-3-6"

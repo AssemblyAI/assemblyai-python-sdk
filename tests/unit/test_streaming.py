@@ -1336,7 +1336,9 @@ def test_customer_support_audio_capture_no_warning_when_disabled(
     )
 
 
-def test_client_connect_with_whisper_rt(mocker: MockFixture):
+def test_client_connect_with_whisper_rt(
+    mocker: MockFixture, caplog: pytest.LogCaptureFixture
+):
     actual_url = None
 
     def mocked_websocket_connect(
@@ -1363,6 +1365,11 @@ def test_client_connect_with_whisper_rt(mocker: MockFixture):
     client.connect(params)
 
     assert "speech_model=whisper-rt" in actual_url
+    assert any(
+        "`whisper-rt` is deprecated" in r.message
+        and "assemblyai-stt-3-7-realtime" in r.message
+        for r in caplog.records
+    )
 
 
 def test_client_connect_with_universal_3_5_pro(mocker: MockFixture):
