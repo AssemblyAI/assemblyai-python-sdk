@@ -1,3 +1,4 @@
+import functools
 import inspect
 import logging
 import queue
@@ -26,7 +27,7 @@ from ._base import (
     _user_agent,
     _warn_connect_only_session_params,
 )
-from ._tls import _create_tls_context
+from ._tls import _shared_tls_context
 from .models import (
     ErrorEvent,
     EventMessage,
@@ -51,17 +52,24 @@ logger = logging.getLogger(__name__)
 _WS_SSL_KW = (
     "ssl" if "ssl" in inspect.signature(_ws_sync_connect).parameters else "ssl_context"
 )
+# websockets 17.1 deprecates calling the sync ``connect()`` outside a ``with``
+# statement unless ``legacy=True`` (older releases have no such parameter).
+_WS_LEGACY_KW: Dict[str, Any] = (
+    {"legacy": True}
+    if "legacy" in inspect.signature(_ws_sync_connect).parameters
+    else {}
+)
 
 
 def websocket_connect(uri: str, **kwargs: Any) -> ClientConnection:
     """Open a sync websocket connection with ``websockets.sync.client.connect``.
 
-    ``wss://`` URIs use the context from ``_create_tls_context()``. Module-level
+    ``wss://`` URIs use the context from ``_shared_tls_context()``. Module-level
     indirection so tests can patch a single attribute.
     """
     if urlsplit(uri).scheme == "wss":
-        kwargs[_WS_SSL_KW] = _create_tls_context()
-    return _ws_sync_connect(uri, **kwargs)
+        kwargs[_WS_SSL_KW] = _shared_tls_context()
+    return _ws_sync_connect(uri, **_WS_LEGACY_KW, **kwargs)
 
 
 class RealTimeTranscriber(_BaseStreamingClient):
@@ -449,10 +457,14 @@ class _HTTPClient:
         if api_key:
             headers["Authorization"] = api_key
 
-        self._http_client = httpx.Client(
-            base_url=_build_http_base_url(api_host),
-            headers=headers,
-        )
+        self._base_url = _build_http_base_url(api_host)
+        self._headers = headers
+
+    @functools.cached_property
+    def _http_client(self) -> httpx.Client:
+        """Created on first use: only temporary tokens need it, and creating it
+        loads and parses the trusted CA certificates."""
+        return httpx.Client(base_url=self._base_url, headers=self._headers)
 
     def create_temporary_token(
         self,

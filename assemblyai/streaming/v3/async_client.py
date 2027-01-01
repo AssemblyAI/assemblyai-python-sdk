@@ -13,6 +13,7 @@ from typing import (
     Type,
     Union,
 )
+from urllib.parse import urlsplit
 
 import httpx
 import websockets
@@ -26,12 +27,12 @@ from pydantic import BaseModel
 # one entry point, and in the exception an HTTP rejection of the handshake
 # raises (``InvalidStatus`` vs the legacy ``InvalidStatusCode``).
 try:
-    from websockets.asyncio.client import connect as _ws_connect
+    from websockets.asyncio.client import connect as _ws_async_connect
 
     _WS_HEADER_KW = "additional_headers"
     _WS_REJECTIONS: Tuple[Type[Exception], ...] = (websockets.exceptions.InvalidStatus,)
 except ImportError:  # pragma: no cover - exercised on websockets <13 only
-    from websockets.client import connect as _ws_connect  # type: ignore[no-redef]
+    from websockets.client import connect as _ws_async_connect  # type: ignore[no-redef]
 
     _WS_HEADER_KW = "extra_headers"
     _WS_REJECTIONS = (
@@ -53,6 +54,7 @@ from ._base import (
     _user_agent,
     _warn_connect_only_session_params,
 )
+from ._tls import _shared_tls_context
 from .models import (
     ErrorEvent,
     EventMessage,
@@ -71,6 +73,17 @@ from .models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _ws_connect(uri: str, **kwargs: Any) -> Any:
+    """``connect`` of websockets, with the shared TLS context for ``wss://`` URIs.
+
+    Without a context, websockets builds one per connect, which blocks the event
+    loop while it parses the trusted CA certificates.
+    """
+    if urlsplit(uri).scheme == "wss":
+        kwargs.setdefault("ssl", _shared_tls_context())
+    return _ws_async_connect(uri, **kwargs)
 
 
 def websocket_connect_async(

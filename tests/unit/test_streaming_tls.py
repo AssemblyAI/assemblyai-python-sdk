@@ -16,6 +16,7 @@ from pytest_mock import MockFixture
 from websockets.sync.server import serve as websocket_serve
 
 from assemblyai.streaming.v3 import (
+    AsyncStreamingClient,
     SpeechModel,
     StreamingClient,
     StreamingClientOptions,
@@ -274,9 +275,8 @@ def test_websocket_handshake_over_wss(
         context.load_verify_locations(cert)
         return context
 
-    monkeypatch.setattr(
-        "assemblyai.streaming.v3.client._create_tls_context", trusting_tls_context
-    )
+    monkeypatch.setattr(_tls, "_create_tls_context", trusting_tls_context)
+    monkeypatch.setattr(_tls, "_shared_context", None)
 
     with _websocket_server(server_context) as port:
         # When: connecting over wss:// with the sync client's connect
@@ -328,12 +328,30 @@ def test_client_connect_passes_tls_context_for_wss(mocker: MockFixture):
     assert uri.startswith("wss://api.example.com/v3/ws?")
     assert {"ssl", "ssl_context"} & kwargs.keys() == {_EXPECTED_SSL_KW}
     context = kwargs[_EXPECTED_SSL_KW]
+    assert context is _tls._shared_tls_context()
     assert isinstance(context, ssl.SSLContext)
     assert context.sslsocket_class is _tls._WriteFirstSSLSocket
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname is True
     assert kwargs["additional_headers"]["Authorization"] == "test"
-    assert kwargs["open_timeout"] == 1.0
+    assert kwargs["open_timeout"] == 3.0
+
+
+def test_websocket_connect_raises_no_deprecation_warning():
+    # Given: a local server that echoes one message
+    with websocket_serve(lambda ws: ws.send(ws.recv()), _HOST, 0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.socket.getsockname()[1]
+
+        # When: using the connection without a with statement, as the client does
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            connection = websocket_connect(f"ws://{_HOST}:{port}/", open_timeout=10)
+            connection.send("ping")
+
+            # Then: it works, and warns about nothing
+            assert connection.recv(timeout=10) == "ping"
+            connection.close()
 
 
 def test_client_connect_passes_no_tls_context_for_ws(mocker: MockFixture):
@@ -347,6 +365,56 @@ def test_client_connect_passes_no_tls_context_for_ws(mocker: MockFixture):
     [(uri, kwargs)] = calls
     assert uri.startswith("ws://localhost:8080/v3/ws?")
     assert not {"ssl", "ssl_context"} & kwargs.keys()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("api_host", "expects_context"),
+    [("api.example.com", True), ("ws://localhost:8080", False)],
+)
+async def test_async_client_connect_passes_the_shared_context_for_wss_only(
+    mocker: MockFixture, api_host: str, expects_context: bool
+):
+    # Given: websockets' asyncio connect recorded
+    calls: List[dict] = []
+
+    async def fake_connect(uri: str, **kwargs) -> None:
+        calls.append(kwargs)
+        raise OSError("stop here")
+
+    mocker.patch(
+        "assemblyai.streaming.v3.async_client._ws_async_connect", new=fake_connect
+    )
+    client = AsyncStreamingClient(
+        StreamingClientOptions(
+            api_key="test", api_host=api_host, max_connection_retries=0
+        )
+    )
+
+    # When: connecting
+    await client.connect(StreamingParameters(sample_rate=16000))
+
+    # Then: only a wss:// connect gets the context, which websockets would
+    # otherwise build on the event loop
+    [kwargs] = calls
+    assert ("ssl" in kwargs) is expects_context
+    if expects_context:
+        assert kwargs["ssl"] is _tls._shared_tls_context()
+
+
+def test_client_creates_its_http_client_on_first_use(mocker: MockFixture):
+    # Given: httpx.Client counted
+    http_client = mocker.patch("assemblyai.streaming.v3.client.httpx.Client")
+    http_client.return_value.get.return_value.json.return_value = {"token": "t"}
+    client = StreamingClient(StreamingClientOptions(api_key="test"))
+    assert http_client.call_count == 0
+
+    # When: creating two tokens
+    for _ in range(2):
+        assert client.create_temporary_token(expires_in_seconds=60) == "t"
+
+    # Then: they share one HTTP client
+    assert http_client.call_count == 1
 
 
 def test_shared_tls_context_is_built_once(monkeypatch: pytest.MonkeyPatch):

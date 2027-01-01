@@ -1940,9 +1940,9 @@ async def test_connect_timeout_is_honored_then_retried(mocker: MockFixture):
     # When: connect() aborts each hung attempt at the timeout and retries once.
     await client.connect(_default_params())
 
-    # Then: both attempts time out and a single error is reported.
+    # Then: both attempts time out and a single error is reported, which says so.
     assert attempts["n"] == 2
-    assert len(errors) == 1
+    assert [str(e) for e in errors] == ["Connection failed: TimeoutError"]
 
 
 async def test_connect_timeout_above_the_websockets_default_reaches_websockets(
