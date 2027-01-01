@@ -23,6 +23,7 @@ import math
 import sys
 import threading
 from array import array
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -33,6 +34,7 @@ from typing import (
     Optional,
     Sequence,
     Set,
+    Tuple,
     Union,
 )
 
@@ -171,52 +173,52 @@ class EnergyVad(VadDetector):
 
 
 class VadTimeline:
-    """Append-only ring buffer of ``VadFrame``s stamped in stream-relative ms.
+    """Append-only buffer of the last ``window_ms`` of ``VadFrame``s, stamped in
+    stream-relative ms.
 
-    One timeline holds every channel, and ``_ChannelMixer.ingest`` appends a
-    whole per-channel run at a time, so timestamps are monotonic per channel but
-    not across the buffer.
+    One timeline holds every channel. Timestamps are monotonic per channel but
+    not across channels (``_ChannelMixer.ingest`` appends a whole per-channel
+    run at a time), so frames are kept per channel.
 
-    ``push_frame`` is amortized O(1); ``frames_in_window`` is O(n) over kept
-    frames, fine for the per-word lookups done here.
+    ``push_frame`` is amortized O(1); ``frames_in_window`` finds the window by
+    binary search.
     """
 
     def __init__(self, window_ms: int):
         self._window_ms = window_ms
-        self._frames: List[VadFrame] = []
-        self._head = 0
+        # Per channel: the frames and, parallel to them, their timestamps.
+        self._frames: Dict[str, Tuple[List[float], List[VadFrame]]] = {}
         # The threaded ``RealTimeTranscriber`` runs ``frames_in_window`` on the read
-        # thread while the user thread runs ``push_frame``; compaction swaps
-        # ``_frames`` / ``_head`` non-atomically. The lock keeps push/read/compact
-        # mutually exclusive. Uncontended on the async / single-threaded paths.
+        # thread while the user thread runs ``push_frame``. The lock keeps
+        # push/read/compact mutually exclusive. Uncontended on the async /
+        # single-threaded paths.
         self._lock = threading.Lock()
 
     def push_frame(self, frame: VadFrame) -> None:
         with self._lock:
-            self._frames.append(frame)
-            cutoff = frame.ts - self._window_ms
-            while (
-                self._head < len(self._frames) and self._frames[self._head].ts < cutoff
-            ):
-                self._head += 1
-            # Compact occasionally so the list doesn't grow without bound.
-            if self._head > 1024 and self._head * 2 > len(self._frames):
-                self._frames = self._frames[self._head :]
-                self._head = 0
+            stamps, frames = self._frames.setdefault(frame.channel, ([], []))
+            stamps.append(frame.ts)
+            frames.append(frame)
+            # Drop old frames now and then, so that the lists stay bounded.
+            if len(stamps) % 1024 == 0:
+                old = bisect_left(stamps, frame.ts - self._window_ms)
+                del stamps[:old]
+                del frames[:old]
 
     def frames_in_window(self, start_ms: float, end_ms: float) -> List[VadFrame]:
         out: List[VadFrame] = []
         with self._lock:
-            for i in range(self._head, len(self._frames)):
-                f = self._frames[i]
-                if start_ms <= f.ts <= end_ms:
-                    out.append(f)
+            newest = max((stamps[-1] for stamps, _ in self._frames.values()), default=0)
+            start_ms = max(start_ms, newest - self._window_ms)
+            for stamps, frames in self._frames.values():
+                out += frames[
+                    bisect_left(stamps, start_ms) : bisect_right(stamps, end_ms)
+                ]
         return out
 
     def clear(self) -> None:
         with self._lock:
-            self._frames = []
-            self._head = 0
+            self._frames = {}
 
 
 def _score_channels(frames: Iterable[VadFrame]) -> Dict[str, float]:
@@ -386,8 +388,11 @@ class ChannelAttributionOptions:
 
     # Per-word energy ratio above which a channel is declared dominant.
     dominance_ratio: float = 4.0
-    # How far back the VAD timeline retains frames for per-word lookups.
-    timeline_window_ms: int = 30_000
+    # How far back the VAD timeline retains frames for per-word lookups. Every
+    # event of a turn carries all its words, so this has to cover the longest
+    # turn (``max_turn_duration`` goes up to 128 seconds); earlier words of a
+    # longer one become "unknown".
+    timeline_window_ms: int = 150_000
     # Factory for the per-channel detector; called once per channel with its
     # name. Defaults to a fresh ``EnergyVad`` per channel.
     create_vad: Optional[Callable[[str], VadDetector]] = None

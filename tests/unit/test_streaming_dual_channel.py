@@ -141,6 +141,24 @@ def test_timeline_window_spans_every_channel_when_runs_interleave():
     assert sorted(f.channel for f in frames) == ["mic"] * 3 + ["system"] * 3
 
 
+def test_timeline_stays_bounded():
+    tl = VadTimeline(window_ms=1000)
+    for i in range(10_000):
+        tl.push_frame(_active_frame("mic", i * 20))
+    assert len(tl.frames_in_window(0, 10_000 * 20)) == 51
+    assert sum(len(frames) for _, frames in tl._frames.values()) < 1100
+
+
+def test_words_keep_their_channel_in_the_longest_turn():
+    # Given: 128 s of one channel, the longest turn the server allows
+    tl = VadTimeline(ChannelAttributionOptions().timeline_window_ms)
+    for ts in range(20, 128_000, 20):
+        tl.push_frame(_active_frame("mic", ts))
+
+    # Then: its first word still has a channel in the turn's last event
+    assert attribute_word(_word(0, 100), tl, dominance_ratio=4.0) == "mic"
+
+
 # --------------------------------------------------------------------------- #
 # word / turn attribution
 # --------------------------------------------------------------------------- #
