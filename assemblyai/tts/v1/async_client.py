@@ -1,7 +1,9 @@
 from typing import Optional
 
+import httpx
+
 from ... import async_client as _async_client
-from . import async_api
+from . import api, async_api
 from ._base import check_config, check_text, request_body, synthesize_timeout
 from .async_api import AsyncTTSStream
 from .models import TTSConfig, TTSResponse
@@ -137,6 +139,26 @@ class AsyncTextToSpeech:
             body=body,
             timeout=self._client.settings.tts_http_timeout,
         )
+
+    async def warm(self) -> bool:
+        """
+        Opens the connection to the Text-to-Speech API ahead of time.
+
+        The asyncio counterpart of `TextToSpeech.warm`; run it beside other
+        work with `asyncio.create_task(tts.warm())`.
+
+        Returns:
+            True once the connection is open, False if it could not be opened.
+        """
+        settings = self._client.settings
+        try:
+            await self._client.tts_http_client.get(
+                settings.tts_base_url.rstrip("/") + api.ENDPOINT_WARM,
+                timeout=min(settings.tts_http_timeout, 10.0),
+            )
+        except httpx.HTTPError:
+            return False
+        return True
 
     async def aclose(self) -> None:
         """Closes the HTTP pool this instance owns. A shared `client` is left open."""

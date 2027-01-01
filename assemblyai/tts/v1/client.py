@@ -1,5 +1,7 @@
 from typing import Optional
 
+import httpx
+
 from ... import client as _client
 from . import api
 from ._base import check_config, check_text, request_body, synthesize_timeout
@@ -161,6 +163,33 @@ class TextToSpeech:
             body=body,
             timeout=self._client.settings.tts_http_timeout,
         )
+
+    def warm(self) -> bool:
+        """
+        Opens the connection to the Text-to-Speech API ahead of time.
+
+        A request that has to open its connection waits for DNS, TCP and TLS
+        before the API sees the text, several network round trips. Call
+        `warm()` when a conversation starts, so that its first sentence uses
+        the connection that is already open. The pool keeps an idle connection
+        120 seconds by default (`settings.tts_keepalive_expiry`); `warm()`
+        again within that time renews it.
+
+        Nothing is synthesized or billed, and the API key is not checked.
+
+        Returns:
+            True once the connection is open (any HTTP response, even a
+            non-200, means that it is); False if it could not be opened.
+        """
+        settings = self._client.settings
+        try:
+            self._client.tts_http_client.get(
+                settings.tts_base_url.rstrip("/") + api.ENDPOINT_WARM,
+                timeout=min(settings.tts_http_timeout, 10.0),
+            )
+        except httpx.HTTPError:
+            return False
+        return True
 
     def close(self) -> None:
         """
