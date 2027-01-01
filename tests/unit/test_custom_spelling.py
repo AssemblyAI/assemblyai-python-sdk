@@ -1,8 +1,8 @@
 import factory
 from pytest_httpx import HTTPXMock
 
-import tests.unit.unit_test_utils as unit_test_utils
 import assemblyai as aai
+import tests.unit.unit_test_utils as unit_test_utils
 from tests.unit import factories
 
 aai.settings.api_key = "test"
@@ -91,3 +91,34 @@ def test_custom_spelling_enabled(httpx_mock: HTTPXMock):
     # Check that transcript has no errors and custom spelling response corresponds to request
     assert transcript.error is None
     assert transcript.json_response["custom_spelling"] == custom_spelling_response
+
+
+def test_merge_replaces_existing_spelling_in_request(httpx_mock: HTTPXMock):
+    """The submitted rules should match the spelling map visible to the caller."""
+    config = aai.TranscriptionConfig(custom_spelling={"SQL": "sequel", "AI": "a i"})
+    config.set_custom_spelling({"SQL": "ess cue ell"}, override=False)
+
+    body, _ = unit_test_utils.submit_mock_transcription_request(
+        httpx_mock,
+        mock_response=factories.generate_dict_factory(
+            factories.TranscriptCompletedResponseFactory
+        )(),
+        config=config,
+    )
+
+    assert config.custom_spelling == {"SQL": ["ess cue ell"], "AI": ["a i"]}
+    assert body["custom_spelling"] == [
+        {"from": ["ess cue ell"], "to": "SQL"},
+        {"from": ["a i"], "to": "AI"},
+    ]
+
+
+def test_repeated_spelling_merge_is_idempotent():
+    """Reapplying a glossary should not grow the request."""
+    config = aai.TranscriptionConfig()
+    for _ in range(3):
+        config.set_custom_spelling({"SQL": ["sequel", "ess cue ell"]}, override=False)
+
+    assert config.raw.custom_spelling == [
+        {"from": ["sequel", "ess cue ell"], "to": "SQL"}
+    ]

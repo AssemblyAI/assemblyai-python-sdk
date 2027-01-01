@@ -2122,11 +2122,12 @@ class TranscriptionConfig:
         Args:
             replacement: A dictionary that contains the replacement object (see below example).
                 For each key-value pair, the key is the 'to' field, and the value is the 'from' field.
-            override: If `True` `replacement` gets overridden with the given `replacement` argument, otherwise merged.
+            override: Replace all rules if True. If False, update the supplied
+                targets and keep the other rules.
 
         Example:
             ```
-            config.custom_spelling({
+            config.set_custom_spelling({
                 "AssemblyAI": "assemblyAI",
                 "Kubernetes": ["k8s", "kubernetes"]
             })
@@ -2136,16 +2137,15 @@ class TranscriptionConfig:
             self._raw_transcription_config.custom_spelling = None
             return self
 
-        if self._raw_transcription_config.custom_spelling is None or override:
-            self._raw_transcription_config.custom_spelling = []
-
-        new_entries: List[Dict[str, Union[str, List[str]]]] = [
+        # Match the public spelling map: the latest value wins for each target.
+        spellings: Dict[str, Union[str, Sequence[str]]] = {}
+        if not override:
+            spellings.update(self.custom_spelling or {})
+        spellings.update(replacement)
+        self._raw_transcription_config.custom_spelling = [
             {"from": [from_] if isinstance(from_, str) else list(from_), "to": to}
-            for to, from_ in replacement.items()
+            for to, from_ in spellings.items()
         ]
-        self._raw_transcription_config.custom_spelling = (
-            self._raw_transcription_config.custom_spelling + new_entries
-        )
 
         return self
 
