@@ -3,6 +3,7 @@
 import asyncio
 import platform
 import ssl
+import warnings
 from collections import deque
 from typing import Any, Deque, Dict, Optional, Tuple
 from urllib.parse import urlencode, urlsplit
@@ -126,6 +127,34 @@ def resolve_settings(
     return settings
 
 
+def resolve_word_timestamps(
+    word_timestamps: Optional[bool], word_boundaries: Optional[bool]
+) -> bool:
+    """
+    Whether a session asks for word timings, from its `word_timestamps`
+    argument and the deprecated `word_boundaries`, which maps to it with a
+    `DeprecationWarning`. Neither given means off.
+
+    Raises:
+        ValueError: if both are given with different values.
+    """
+
+    if word_boundaries is None:
+        return bool(word_timestamps)
+    if word_timestamps is not None and bool(word_timestamps) != bool(word_boundaries):
+        raise ValueError(
+            f"word_timestamps={word_timestamps!r} and word_boundaries="
+            f"{word_boundaries!r} disagree; word_boundaries is the deprecated "
+            "name of word_timestamps, so pass only word_timestamps"
+        )
+    warnings.warn(
+        "word_boundaries is deprecated; use word_timestamps",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+    return bool(word_boundaries)
+
+
 def handshake_error(exc: BaseException) -> TTSError:
     """
     The `TTSError` for a WebSocket handshake that failed with `exc`.
@@ -181,7 +210,7 @@ def build_uri(
     *,
     token: Optional[str],
     api_key: Optional[str],
-    word_boundaries: bool,
+    word_timestamps: bool,
     inactivity_timeout: Optional[int],
 ) -> Tuple[str, Dict[str, Optional[str]]]:
     """The session URI and handshake headers from the settings and config."""
@@ -192,7 +221,9 @@ def build_uri(
     params: Dict[str, Any] = (
         _audio._config_to_json(config, exclude=("container", "bit_rate")) or {}
     )
-    params["word_boundaries"] = word_boundaries
+    # Always the current name, never `word_boundaries`: the API names its
+    # word timings frame and `Begin` keys after the setting the session sent.
+    params["word_timestamps"] = word_timestamps
     if inactivity_timeout is not None:
         params["inactivity_timeout"] = inactivity_timeout
     if token is not None:
