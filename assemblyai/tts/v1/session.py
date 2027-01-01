@@ -22,6 +22,7 @@ from .._base_ws import (
     handshake_error,
     max_generate_chars,
     resolve_settings,
+    resolve_word_timestamps,
 )
 from .._link import LinkWatch
 from .models import TTSConfig, TTSError
@@ -32,6 +33,8 @@ from .ws_models import (
     close_code_and_reason,
     error_from_close,
     error_from_frame,
+    event_name,
+    handler_name,
     parse_event,
 )
 
@@ -87,7 +90,7 @@ class TTSSession:
 
     Audio is delivered one of two ways: pulled with `speak()` / `audio()`, or
     pushed to a handler registered with `on(TTSEvents.Audio, ...)`. Register
-    handlers for the other events (`FlushDone`, `WordBoundaries`,
+    handlers for the other events (`FlushDone`, `WordTimestamps`,
     `Cancelled`, `Termination`, `Error`) as needed; a handler takes the event
     and runs on the session's reader thread. A handler may send
     (`generate()`, `flush()`, `cancel()`, `keep_alive()`, `close()`) but not
@@ -114,7 +117,8 @@ class TTSSession:
         client: Optional[_client.Client] = None,
         api_key: Optional[str] = None,
         token: Optional[str] = None,
-        word_boundaries: bool = False,
+        word_timestamps: Optional[bool] = None,
+        word_boundaries: Optional[bool] = None,
         inactivity_timeout: Optional[int] = None,
         connect_timeout: float = 10.0,
         terminate_timeout: float = TERMINATE_TIMEOUT,
@@ -135,9 +139,13 @@ class TTSSession:
                 opened on a user's device. The API spends the token when the
                 session begins, so such a session connects once: to
                 reconnect, mint a new token and build a new session.
-            word_boundaries: Whether the server sends `WordBoundaries` frames.
-                Off by default here (the API's own default is on); pass
-                `True` to receive them.
+            word_timestamps: Whether the server sends word timings, delivered
+                as `TTSEvents.WordTimestamps` events. Off unless `True`
+                (the API's own default is on). Check
+                `session.begin.word_timestamps` for whether the session
+                actually gets them.
+            word_boundaries: Deprecated: the earlier name of
+                `word_timestamps`, mapped to it with a `DeprecationWarning`.
             inactivity_timeout: Seconds (5 to 120) with no frame either way
                 after which the API closes the session; `None` keeps the
                 API's 120 s.
@@ -151,7 +159,9 @@ class TTSSession:
 
         Raises:
             TypeError: if `config` is not a `TTSConfig`.
-            ValueError: if `config` sets `mp3`, a `wav` container or `bit_rate`.
+            ValueError: if `config` sets `mp3`, a `wav` container or
+                `bit_rate`, or if `word_timestamps` and `word_boundaries`
+                are both given with different values.
         """
         _audio.check_config(type(self).__name__, config, TTSConfig)
         self.config = config or TTSConfig()
@@ -160,7 +170,9 @@ class TTSSession:
             type(self).__name__, client.settings if client else None, api_key, token
         )
         self._token = token
-        self._word_boundaries = word_boundaries
+        self._word_timestamps = resolve_word_timestamps(
+            word_timestamps, word_boundaries
+        )
         self._inactivity_timeout = inactivity_timeout
         self._connect_timeout = connect_timeout
         self._terminate_timeout = terminate_timeout
@@ -213,14 +225,14 @@ class TTSSession:
     # -- lifecycle -----------------------------------------------------------
 
     def on(self, event: Union[TTSEvents, str], handler: _Handler) -> None:
-        """Registers `handler(event)` for a server frame type."""
+        """
+        Registers `handler(event)` for a server frame type.
 
-        name = str(event)
-        if name not in TTSEvents.__members__:
-            raise ValueError(
-                f"unknown event {name!r}; one of {', '.join(TTSEvents.__members__)}"
-            )
-        self._handlers.setdefault(name, []).append(handler)
+        `TTSEvents.WordBoundaries` is a deprecated alias of `WordTimestamps`:
+        its handlers receive the same events.
+        """
+
+        self._handlers.setdefault(handler_name(event), []).append(handler)
 
     def connect(self) -> TTSBeginEvent:
         """
@@ -256,7 +268,7 @@ class TTSSession:
             self.config,
             token=self._token,
             api_key=self._settings.api_key,
-            word_boundaries=self._word_boundaries,
+            word_timestamps=self._word_timestamps,
             inactivity_timeout=self._inactivity_timeout,
         )
         try:
@@ -719,7 +731,7 @@ class TTSSession:
             self._put(("cancelled", cancel_id, None))
         elif kind == "Termination":
             self.termination = event
-        self._emit(str(kind), event)
+        self._emit(event_name(kind), event)
         if kind == "Termination":
             self._stopped.set()
             self._put(("closed", None, None))
