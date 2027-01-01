@@ -12,7 +12,7 @@ import ssl
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -105,6 +105,7 @@ class _FakeServer:
         self.text = ""
         self.flush_id = 0
         self.answer_flush = answer_flush
+        self.answer_terminate = True
         self.generate_delay = 0.0
         self.closing: Optional[List[Any]] = None
         if begin is not None:
@@ -150,12 +151,13 @@ class _FakeServer:
             self.text = ""
             self.push({"type": "Cancelled", "audio_duration_seconds": 0.1})
         elif kind == "Terminate":
-            self.push(_TERMINATION)
-            self.push(_closed_ok())
+            if self.answer_terminate:
+                self.push(_TERMINATION)
+                self.push(_closed_ok())
 
     def recv(self, timeout: Optional[float] = None) -> str:
         try:
-            item = self.inbox.get(timeout=0.02)
+            item = self.inbox.get(timeout=timeout)
         except queue.Empty:
             raise TimeoutError()
         if isinstance(item, Exception):
@@ -164,6 +166,18 @@ class _FakeServer:
 
     def close(self) -> None:
         self.closed = True
+        self.push(ConnectionClosedOK(Close(1000, ""), None))
+
+
+def _wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> bool:
+    """Whether `condition()` turns true within `timeout` seconds."""
+
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
 
 
 @pytest.fixture
@@ -649,16 +663,14 @@ def test_unread_audio_is_bounded_and_dropped_oldest_first(server, caplog):
         # audio of a request nobody reads floods the pull queue
         for _ in range(PULL_QUEUE_FRAMES + 5):
             server.push({"type": "Audio", "audio": "AA==", "flush_id": 7})
-        deadline = time.monotonic() + 5
-        while not server.inbox.empty() and time.monotonic() < deadline:
-            time.sleep(0.01)  # let the reader queue the flood before anyone reads
+        # let the reader queue the flood before anyone reads
+        assert _wait_until(lambda: "oldest are being dropped" in caplog.text)
         assert len(session._queue) == PULL_QUEUE_FRAMES
         session.generate("y")
         flush_id = session.flush()
         # still served after the flood
         assert b"".join(_drain(session.audio(flush_id))) == b"y"
     assert session._queue.max_audio == PULL_QUEUE_FRAMES
-    assert "oldest are being dropped" in caplog.text
 
 
 def test_an_overflow_drops_audio_but_never_the_end_of_a_request(server, mocker, caplog):
@@ -683,6 +695,23 @@ def test_an_overflow_drops_audio_but_never_the_end_of_a_request(server, mocker, 
     # 12 frames for room for 6: the oldest 6 went, every request still ended
     assert [len(chunks) for chunks in got] == [0, 2, 4]
     assert "oldest are being dropped" in caplog.text
+
+
+def test_audio_that_is_being_read_is_never_dropped(server, mocker):
+    mocker.patch("assemblyai.tts.v1.session.PULL_QUEUE_FRAMES", 6)
+    server.answer_flush = False
+    done = threading.Event()
+    with aai.TTSSession() as session:
+        session.on(aai.TTSEvents.FlushDone, lambda event: done.set())
+        player = session.audio(session.flush())
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        next(player)  # plays this piece while the rest arrives
+        for _ in range(20):
+            server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        server.push({"type": "FlushDone", "flush_id": 0, "audio_duration_ms": 1680})
+        assert done.wait(5)
+
+        assert len(_drain(player)) == 20
 
 
 def test_an_audio_handler_receives_the_frames_instead_of_the_queue(server):
@@ -1016,6 +1045,222 @@ def test_an_exception_inside_with_closes_without_terminate(server):
             raise RuntimeError("boom")
     assert server.sent == []
     assert server.closed
+
+
+def test_the_socket_is_read_while_a_handler_plays(server):
+    server.answer_flush = False
+    played = threading.Event()
+    heard: List[bytes] = []
+
+    def play(event: aai.TTSAudioEvent) -> None:
+        played.wait(10)
+        heard.append(event.audio)
+
+    with aai.TTSSession() as session:
+        session.on(aai.TTSEvents.Audio, play)
+        session.flush()
+        for _ in range(100):
+            server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        try:
+            # nothing of the audio may wait on the socket for the handler
+            assert _wait_until(server.inbox.empty)
+            assert heard == []
+        finally:
+            played.set()
+    # and the handler still gets all of it before the session ends
+    assert len(heard) == 100
+    assert session.termination is not None
+
+
+def test_a_send_raises_the_apis_error_while_a_handler_still_plays(server):
+    server.answer_flush = False
+    playing, played = threading.Event(), threading.Event()
+    failures: List[aai.TTSError] = []
+
+    def play(event: aai.TTSAudioEvent) -> None:
+        playing.set()
+        played.wait(10)
+
+    with aai.TTSSession() as session:
+        session.on(aai.TTSEvents.Audio, play)
+        session.on(aai.TTSEvents.Error, failures.append)
+        session.flush()
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        assert playing.wait(5)
+        server.close_on_next_send(3010, _INPUT_RATE_EXCEEDED)
+        try:
+            with pytest.raises(aai.TTSError) as exc_info:
+                session.generate("Too much, too fast.")
+            server.close_on_next_send(3010)
+            # known now, so the next send does not wait for the handler
+            started = time.monotonic()
+            with pytest.raises(aai.TTSError):
+                session.generate("Still too much.")
+            assert time.monotonic() - started < 0.5
+        finally:
+            played.set()
+    # leaving the block did not raise it again, and the handler got it once
+    assert exc_info.value.error_code == "input_rate_exceeded"
+    assert exc_info.value.request_id == session.begin.id
+    assert [error.error_code for error in failures] == ["input_rate_exceeded"]
+
+
+def test_a_failure_while_a_handler_still_plays_is_raised_when_the_block_ends(server):
+    server.answer_flush = False
+    playing = threading.Event()
+    heard: List[bytes] = []
+
+    def play(event: aai.TTSAudioEvent) -> None:
+        playing.set()
+        time.sleep(0.6)
+        heard.append(event.audio)
+
+    with pytest.raises(aai.TTSError) as exc_info:
+        with aai.TTSSession() as session:
+            session.on(aai.TTSEvents.Audio, play)
+            session.flush()
+            for _ in range(3):
+                server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+            assert playing.wait(5)
+            server.close_on_next_send(3010, _INPUT_RATE_EXCEEDED)  # the Terminate
+    assert exc_info.value.error_code == "input_rate_exceeded"
+    assert len(heard) == 3
+
+
+def test_close_inside_a_handler_takes_the_audio_on_its_way_off_the_socket(server):
+    # websockets' close() waits for the API's close frame, which comes behind
+    # the audio already on its way
+    server.answer_flush = False
+    session = aai.TTSSession()
+    heard: List[bytes] = []
+    left_on_the_socket: List[int] = []
+
+    def close() -> None:
+        _wait_until(server.inbox.empty, timeout=1)
+        left_on_the_socket.append(server.inbox.qsize())
+        server.push(ConnectionClosedOK(Close(1000, ""), None))
+
+    def hang_up(event: aai.TTSAudioEvent) -> None:
+        heard.append(event.audio)
+        session.close()
+
+    server.close = close
+    session.on(aai.TTSEvents.Audio, hang_up)
+    session.connect()
+    session.flush()
+    for _ in range(100):
+        server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+    assert _wait_until(lambda: bool(left_on_the_socket))
+    assert left_on_the_socket == [0]
+    assert len(heard) == 1
+
+
+def test_leaving_the_block_waits_while_audio_still_arrives(server):
+    # the audio of the text takes longer than `terminate_timeout`
+    def speak_slowly() -> None:
+        for _ in range(8):
+            time.sleep(0.1)
+            server.push({"type": "Audio", "audio": "QQ==", "flush_id": 0})
+        server.push(_TERMINATION)
+        server.push(_closed_ok())
+
+    server.answer_flush = server.answer_terminate = False
+    speaking = threading.Thread(target=speak_slowly)
+    heard: List[bytes] = []
+    with aai.TTSSession(terminate_timeout=0.4) as session:
+        session.on(aai.TTSEvents.Audio, lambda event: heard.append(event.audio))
+        session.flush()
+        time.sleep(0.5)  # a pause before the block ends does not count
+        speaking.start()
+    speaking.join()
+    assert heard == [b"A"] * 8
+    assert session.termination is not None
+
+
+def test_ctrl_c_while_the_block_is_left_ends_the_session(server, mocker):
+    server.answer_terminate = False
+    session = aai.TTSSession(terminate_timeout=0.1)
+    mocker.patch.object(
+        session, "_wait_while_frames_come", side_effect=KeyboardInterrupt
+    )
+    with pytest.raises(KeyboardInterrupt):
+        with session:
+            session.flush()
+    assert server.closed
+
+
+@pytest.mark.parametrize("timeout, warnings", [(0.2, 1), (0, 0)])
+def test_leaving_the_block_gives_up_on_a_silent_api(server, caplog, timeout, warnings):
+    server.answer_terminate = False
+    session = aai.TTSSession(terminate_timeout=timeout)
+    session.connect()
+    started = time.monotonic()
+    assert session.terminate() is None
+    assert time.monotonic() - started < 2
+    assert caplog.text.count("no Termination within the terminate_timeout") == warnings
+
+
+def test_the_default_wait_lets_the_api_give_up_first(server, caplog):
+    # the API ends a session whose audio has stopped with an error after 30 s
+    session = aai.TTSSession()
+    assert session._terminate_timeout > 30
+    with session:
+        session.generate("Bye.")
+        session.flush()
+    assert session.termination is not None
+    assert caplog.text == ""
+
+
+def test_close_does_not_wait_long_for_a_handler_that_hangs(server, mocker):
+    mocker.patch("assemblyai.tts.v1.session.HANDLER_WAIT", 0.1)
+    in_handler, release = threading.Event(), threading.Event()
+
+    def hang(event: aai.TTSAudioEvent) -> None:
+        in_handler.set()
+        release.wait(5)
+
+    session = aai.TTSSession()
+    session.on(aai.TTSEvents.Audio, hang)
+    session.connect()
+    session.generate("Hello.")
+    session.flush()
+    assert in_handler.wait(5)
+    started = time.monotonic()
+    session.close()
+    assert time.monotonic() - started < 2
+    release.set()
+
+
+@pytest.mark.parametrize("pushed", [False, True], ids=["audio()", "handler"])
+def test_a_session_whose_audio_still_plays_does_not_go_idle(server, mocker, pushed):
+    mocker.patch("assemblyai.tts.v1.session.INACTIVITY_TIMEOUT", 0.2)
+    server.answer_flush = False
+    done = threading.Event()
+
+    def play(_: Any) -> None:
+        time.sleep(0.04)
+
+    def kinds() -> List[str]:
+        return [frame["type"] for frame in server.sent]
+
+    with aai.TTSSession() as session:
+        if pushed:
+            session.on(aai.TTSEvents.Audio, play)
+        session.on(aai.TTSEvents.FlushDone, lambda event: done.set())
+        flush_id = session.flush()
+        for _ in range(10):  # all there at once, 0.4 s to play
+            server.push({"type": "Audio", "audio": "AA==", "flush_id": 0})
+        server.push({"type": "FlushDone", "flush_id": 0, "audio_duration_ms": 800})
+        if not pushed:
+            for chunk in session.audio(flush_id):
+                play(chunk)
+        assert done.wait(5)
+        assert kinds().count("KeepAlive") >= 2
+
+        # an app that takes no more audio lets the session go idle
+        sent = kinds()
+        time.sleep(0.3)
+        assert kinds() == sent
 
 
 def test_wrong_config_type_is_a_type_error():

@@ -1,18 +1,24 @@
 import json
 import logging
+import queue
 import threading
+import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Union
 from urllib.parse import urlsplit
 
 from ... import _audio
 from ... import client as _client
 from .._base_ws import (
+    HANDLER_WAIT,
+    INACTIVITY_TIMEOUT,
     PULL_QUEUE_FRAMES,
+    TERMINATE_TIMEOUT,
     PullBuffer,
     PullItem,
     build_uri,
     check_session_config,
     check_text_frame,
+    failure_in,
     handshake_error,
     max_generate_chars,
     resolve_settings,
@@ -108,7 +114,7 @@ class TTSSession:
         word_boundaries: Optional[bool] = None,
         inactivity_timeout: Optional[int] = None,
         connect_timeout: float = 10.0,
-        terminate_timeout: float = 10.0,
+        terminate_timeout: float = TERMINATE_TIMEOUT,
     ) -> None:
         """
         Creates a session; nothing connects until `with` or `connect()`.
@@ -137,7 +143,12 @@ class TTSSession:
                 after which the API closes the session; `None` keeps the
                 API's 120 s.
             connect_timeout: Seconds to wait for the handshake and `Begin`.
-            terminate_timeout: Seconds to wait for `Termination` on exit.
+            terminate_timeout: Seconds without a frame from the API after
+                which leaving the block stops waiting for `Termination` and
+                logs a warning, since audio still to come is lost. The API
+                can be silent for more than 10 s before it speaks a long
+                text; if nothing comes for 30 s, it ends the session with an
+                error of its own.
 
         Raises:
             TypeError: if `config` is not a `TTSConfig`.
@@ -158,6 +169,11 @@ class TTSSession:
         self._inactivity_timeout = inactivity_timeout
         self._connect_timeout = connect_timeout
         self._terminate_timeout = terminate_timeout
+        self._handler_wait = (
+            HANDLER_WAIT
+            if terminate_timeout is None
+            else min(terminate_timeout, HANDLER_WAIT)
+        )
 
         self._handlers: Dict[str, List[_Handler]] = {}
         self._ws: Any = None
@@ -186,10 +202,17 @@ class TTSSession:
         # Requests up to this flush_id were dropped by a Cancel (-1: none).
         self._cancelled_before = -1
         self._drop_warned = False
+        # `time.monotonic()` when the last frame of the API was taken in, and
+        # when the last frame was sent.
+        self._heard_at = 0.0
+        self._sent_at = time.monotonic()
         self.begin = None
         self.termination = None
         self.error = None
         self._error_raised = False
+        # The API's `Error`, known once the connection has ended, while the
+        # frames that came before it may still wait for a handler.
+        self._failure: Optional[TTSError] = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -268,8 +291,12 @@ class TTSSession:
         """
         Ends the session cleanly: `Terminate`, then wait for `Termination`.
 
-        Text sent and not flushed is spoken first. Returns the summary, or
-        `None` if the session had already ended or the wait timed out.
+        Text sent and not flushed is spoken first, and an `Audio` handler
+        gets all of the audio: the wait lasts as long as frames keep coming,
+        and ends `terminate_timeout` seconds after the last one. To leave
+        without the rest of the audio, `cancel()` first. Returns the summary,
+        or `None` if the session had already ended or the wait timed out,
+        which is logged as a warning.
 
         Raises:
             RuntimeError: from a session handler.
@@ -283,6 +310,7 @@ class TTSSession:
             except Exception:  # already closed
                 pass
             self._stopped.wait(self._terminate_timeout)
+            self._wait_while_frames_come()
         self.close()
         return self.termination
 
@@ -299,7 +327,7 @@ class TTSSession:
                 pass
         self._put(("closed", None, None))
         if self._reader is not None and self._reader is not threading.current_thread():
-            self._reader.join(timeout=self._terminate_timeout)
+            self._reader.join(timeout=self._handler_wait)
 
     def __enter__(self) -> "TTSSession":
         self.connect()
@@ -309,7 +337,11 @@ class TTSSession:
         if exc_type is not None:
             self.close()
             return
-        self.terminate()
+        try:
+            self.terminate()
+        except BaseException:  # such as Ctrl-C while the last audio still plays
+            self.close()
+            raise
         # A failure nothing in the block observed (push mode, or text sent
         # and never read) must not pass silently.
         if self.error is not None and not self._error_raised:
@@ -364,8 +396,10 @@ class TTSSession:
     def keep_alive(self) -> None:
         """
         Restarts the API's idle timer. Send one at least once per
-        `inactivity_timeout` while the session waits, which includes the
-        time already received audio takes to play.
+        `inactivity_timeout` while the session waits, which includes the time
+        audio that the app has buffered takes to play. While an `audio()`
+        iteration or an `Audio` handler still takes audio, the session sends
+        it on its own.
         """
 
         self._send({"type": "KeepAlive"})
@@ -398,8 +432,11 @@ class TTSSession:
         Without `flush_id`, the request being written now: a thread can read
         it while `generate()` is still sending text, since audio starts
         before `flush()`. Requests are served in order, so read them in
-        order. Audio is queued for pulling only while no `TTSEvents.Audio`
-        handler is registered.
+        order. An iteration may take its time, such as to play each piece:
+        the rest of the audio waits for it, about 48 KB per second of 24 kHz
+        PCM. Only while nothing has read the connection is the oldest audio
+        dropped, past about 160 seconds of it. Audio is queued for pulling
+        only while no `TTSEvents.Audio` handler is registered.
 
         Raises:
             TTSError: if the session fails before the request completes.
@@ -420,6 +457,7 @@ class TTSSession:
                 "or speak() only without one"
             )
         connection = self._queue  # this connection's; a reconnect makes a new one
+        connection.read = True
         while True:
             if self._queue is not connection:
                 return
@@ -437,6 +475,7 @@ class TTSSession:
             kind, ident, payload = item
             if kind == "audio":
                 if ident == flush_id:
+                    self._stay_active()
                     yield payload
             elif kind == "done":
                 if ident == flush_id:
@@ -452,6 +491,40 @@ class TTSSession:
                 return
 
     # -- internals ---------------------------------------------------------------
+
+    def _wait_while_frames_come(self) -> None:
+        """Waits for the session to end, up to `terminate_timeout` seconds
+        after the last frame, and logs when it has not ended by then."""
+
+        while not self._stopped.is_set():
+            wait = self._heard_at + self._terminate_timeout - time.monotonic()
+            if wait <= 0:
+                if self._terminate_timeout:  # 0 asks for no wait
+                    logger.warning(
+                        "TTSSession: no Termination within the terminate_timeout of "
+                        "%g s, so any audio still to come was dropped",
+                        self._terminate_timeout,
+                    )
+                return
+            self._stopped.wait(wait)
+
+    def _stay_active(self) -> None:
+        """
+        Sends a `KeepAlive` when half of the API's idle time has passed since
+        the last frame sent. Called for each piece of audio the app takes: the
+        last of them can play minutes after the API has sent it.
+        """
+
+        ws = self._ws
+        idle_time = self._inactivity_timeout or INACTIVITY_TIMEOUT
+        if ws is None or time.monotonic() - self._sent_at < idle_time / 2:
+            return
+        self._sent_at = time.monotonic()
+        try:
+            with self._send_lock:
+                ws.send(json.dumps({"type": "KeepAlive"}))
+        except Exception:  # the reader reports a connection that was lost
+            pass
 
     def _surfaced(self) -> TTSError:
         """The session's error, marked as raised to the caller."""
@@ -472,7 +545,7 @@ class TTSSession:
             )
 
     def _put(self, item: PullItem) -> None:
-        """Queues an item for `audio()`; past the cap the oldest audio drops."""
+        """Queues an item for `audio()`; see `PullBuffer` for what is dropped."""
 
         with self._queue_ready:
             dropped = self._queue.append(item)
@@ -480,9 +553,9 @@ class TTSSession:
         if dropped and not self._drop_warned:
             self._drop_warned = True
             logger.warning(
-                "TTSSession: over %d audio frames are waiting to be read, so the "
-                "oldest are being dropped; read audio() as fast as the audio "
-                "arrives, or register an Audio handler",
+                "TTSSession: over %d audio frames are waiting and nothing reads "
+                "them, so the oldest are being dropped; read them with speak() "
+                "or audio(), or register an Audio handler",
                 self._queue.max_audio,
             )
 
@@ -505,28 +578,38 @@ class TTSSession:
                 raise RuntimeError(
                     "the session is not open: use `with` / `async with`, or connect()"
                 )
+            self._sent_at = time.monotonic()
             try:
                 ws.send(json.dumps(frame))
                 return
             except ConnectionClosed as exc:
                 closed = exc
         # Outside the lock: a handler that sends must not block the reader.
-        raise self._closed_error(ws, closed) from closed
+        error = self._closed_error(ws, closed)
+        in_handler = threading.current_thread() is self._reader
+        if frame["type"] != "Terminate" and not in_handler:
+            # The app sees it here, so leaving the block does not raise it again.
+            self._error_raised = True
+        raise error from closed
 
     def _closed_error(self, ws: Any, exc: Exception) -> Exception:
         """
-        What a send on a socket that closed raises: the session's error, once
-        the reader has taken in the frames that arrived before the close.
+        What a send on a socket that closed raises: the API's error, known to
+        the receiver or, once it has taken in the frames that arrived before
+        the close, to the reader.
         """
 
-        if threading.current_thread() is not self._reader:
+        if self._failure is None and threading.current_thread() is not self._reader:
             self._stopped.wait(1)
         if self.error is not None:
             return self._surfaced()
         code, reason = close_code_and_reason(exc)
         if self._ws is not ws or code == 1000:  # closed by close() or cleanly
             return RuntimeError("the session is not open")
-        return error_from_close(code, reason)
+        error = self._failure or error_from_close(code, reason)
+        if error.request_id is None and self.begin is not None:
+            error.request_id = self.begin.id
+        return error
 
     def _read_loop(self) -> None:
         try:
@@ -540,22 +623,44 @@ class TTSSession:
                 self._begun.set()
                 self._put(("closed", None, None))
 
-    def _read_frames(self) -> None:
-        from websockets.exceptions import ConnectionClosed
+    def _receive(self, ws: Any, frames: "queue.SimpleQueue[Any]") -> None:
+        """
+        Takes every frame off the socket as it arrives, on a thread of its own,
+        and puts the exception that ended the connection behind the last one.
 
+        Audio arrives several times faster than it plays, so frames wait in
+        `frames` while an `Audio` handler plays. Left on the socket, they
+        would hold back what comes behind them, such as the answer to
+        websockets' ping or to `close()`.
+        """
+
+        raw: Any = None
+        try:
+            while True:
+                raw = ws.recv()
+                frames.put(raw)
+        except Exception as exc:
+            if self._ws is ws:
+                self._failure = failure_in(raw)  # an `Error` is the last frame
+            frames.put(exc)
+
+    def _read_frames(self) -> None:
         ws = self._ws
-        while not self._stopped.is_set() and ws is not None:
-            try:
-                raw = ws.recv(timeout=1)
-            except TimeoutError:
-                continue
-            except ConnectionClosed as exc:
-                self._on_closed(exc)
+        if ws is None:  # closed already
+            return
+        frames: "queue.SimpleQueue[Any]" = queue.SimpleQueue()
+        threading.Thread(
+            target=self._receive,
+            args=(ws, frames),
+            name="assemblyai-tts-receiver",
+            daemon=True,
+        ).start()
+        while not self._stopped.is_set():
+            raw = frames.get()
+            if isinstance(raw, Exception):  # the connection ended
+                self._on_closed(raw)
                 return
-            except Exception as exc:  # the socket was closed under us
-                if not self._stopped.is_set():
-                    self._on_closed(exc)
-                return
+            self._heard_at = time.monotonic()
             if isinstance(raw, bytes):
                 continue
             try:
@@ -599,6 +704,8 @@ class TTSSession:
         elif kind == "Audio":
             if TTSEvents.Audio.value not in self._handlers:
                 self._put(("audio", event.flush_id, event.audio))
+            else:
+                self._stay_active()
         elif kind == "FlushDone":
             self._put(("done", event.flush_id, None))
         elif kind == "Cancelled":

@@ -1,18 +1,23 @@
 import asyncio
 import json
 import logging
+import time
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Union
 from urllib.parse import urlsplit
 
 from ... import _audio
 from ... import async_client as _async_client
 from .._base_ws import (
+    HANDLER_WAIT,
+    INACTIVITY_TIMEOUT,
     PULL_QUEUE_FRAMES,
+    TERMINATE_TIMEOUT,
     PullBuffer,
     PullItem,
     build_uri,
     check_session_config,
     check_text_frame,
+    failure_in,
     handshake_error,
     max_generate_chars,
     resolve_settings,
@@ -96,7 +101,7 @@ class AsyncTTSSession:
         word_boundaries: Optional[bool] = None,
         inactivity_timeout: Optional[int] = None,
         connect_timeout: float = 10.0,
-        terminate_timeout: float = 10.0,
+        terminate_timeout: float = TERMINATE_TIMEOUT,
     ) -> None:
         """Creates a session; see `TTSSession.__init__` for the arguments."""
 
@@ -113,11 +118,17 @@ class AsyncTTSSession:
         self._inactivity_timeout = inactivity_timeout
         self._connect_timeout = connect_timeout
         self._terminate_timeout = terminate_timeout
+        self._handler_wait = (
+            HANDLER_WAIT
+            if terminate_timeout is None
+            else min(terminate_timeout, HANDLER_WAIT)
+        )
 
         self._handlers: Dict[str, List[_Handler]] = {}
         self._ws: Any = None
         # Created in `connect()`, so they bind to the running loop.
         self._reader: Optional["asyncio.Task[None]"] = None
+        self._receiver: Optional["asyncio.Task[None]"] = None
         self._begun: Any = None
         self._stopped: Any = None
         self._queue: Any = None
@@ -126,6 +137,10 @@ class AsyncTTSSession:
         self._cancel_ids: List[int] = []
         self._cancelled_before = -1
         self._drop_warned = False
+        # `time.monotonic()` when the last frame of the API was taken in, and
+        # when the last frame was sent.
+        self._heard_at = 0.0
+        self._sent_at = 0.0
         self.begin: Optional[TTSBeginEvent] = None
         self.termination: Optional[TTSTerminationEvent] = None
         self.error: Optional[TTSError] = None
@@ -164,10 +179,14 @@ class AsyncTTSSession:
         self._cancel_ids = []
         self._cancelled_before = -1
         self._drop_warned = False
+        self._sent_at = time.monotonic()
         self.begin = None
         self.termination = None
         self.error = None
         self._error_raised = False
+        # The API's `Error`, known once the connection has ended, while the
+        # frames that came before it may still wait for a handler.
+        self._failure: Optional[TTSError] = None
 
         uri, headers = build_uri(
             self._settings.tts_base_url,
@@ -222,7 +241,7 @@ class AsyncTTSSession:
                         self._stopped.wait(), timeout=self._terminate_timeout
                     )
                 except asyncio.TimeoutError:
-                    pass
+                    await self._wait_while_frames_come()
         finally:
             await self.close()
         return self.termination
@@ -247,11 +266,13 @@ class AsyncTTSSession:
                 except Exception:
                     pass
             if reader is not None and not reader.done():
-                await asyncio.wait({reader}, timeout=self._terminate_timeout)
+                await asyncio.wait({reader}, timeout=self._handler_wait)
         finally:
             # Also when the caller is cancelled, which then propagates.
             if reader is not None and not reader.done():
                 reader.cancel()
+            if self._receiver is not None:
+                self._receiver.cancel()
 
     async def __aenter__(self) -> "AsyncTTSSession":
         await self.connect()
@@ -289,6 +310,8 @@ class AsyncTTSSession:
         await self._send({"type": "Cancel"})
 
     async def keep_alive(self) -> None:
+        """Restarts the API's idle timer; see `TTSSession.keep_alive`."""
+
         await self._send({"type": "KeepAlive"})
 
     async def speak(self, text: str) -> AsyncIterator[bytes]:
@@ -329,6 +352,7 @@ class AsyncTTSSession:
                 "or speak() only without one"
             )
         connection = self._queue  # this connection's; a reconnect makes a new one
+        connection.read = True
         while True:
             if self._queue is not connection:
                 return
@@ -346,6 +370,7 @@ class AsyncTTSSession:
             kind, ident, payload = item
             if kind == "audio":
                 if ident == flush_id:
+                    await self._stay_active()
                     yield payload
             elif kind == "done":
                 if ident == flush_id:
@@ -359,6 +384,37 @@ class AsyncTTSSession:
                 if self.error is not None:
                     raise self._surfaced()
                 return
+
+    async def _wait_while_frames_come(self) -> None:
+        """See `TTSSession._wait_while_frames_come`."""
+
+        while not self._stopped.is_set():
+            wait = self._heard_at + self._terminate_timeout - time.monotonic()
+            if wait <= 0:
+                if self._terminate_timeout:  # 0 asks for no wait
+                    logger.warning(
+                        "AsyncTTSSession: no Termination within the terminate_timeout of "
+                        "%g s, so any audio still to come was dropped",
+                        self._terminate_timeout,
+                    )
+                return
+            try:
+                await asyncio.wait_for(self._stopped.wait(), timeout=wait)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _stay_active(self) -> None:
+        """Sends a `KeepAlive` when one is due; see `TTSSession._stay_active`."""
+
+        ws = self._ws
+        idle_time = self._inactivity_timeout or INACTIVITY_TIMEOUT
+        if ws is None or time.monotonic() - self._sent_at < idle_time / 2:
+            return
+        self._sent_at = time.monotonic()
+        try:
+            await ws.send(json.dumps({"type": "KeepAlive"}))
+        except Exception:  # the reader reports a connection that was lost
+            pass
 
     def _surfaced(self) -> TTSError:
         """The session's error, marked as raised to the caller."""
@@ -379,16 +435,16 @@ class AsyncTTSSession:
             )
 
     def _put(self, item: PullItem) -> None:
-        """Queues an item for `audio()`; past the cap the oldest audio drops."""
+        """Queues an item for `audio()`; see `PullBuffer` for what is dropped."""
 
         dropped = self._queue.append(item)
         self._queue_ready.set()
         if dropped and not self._drop_warned:
             self._drop_warned = True
             logger.warning(
-                "AsyncTTSSession: over %d audio frames are waiting to be read, so the "
-                "oldest are being dropped; read audio() as fast as the audio "
-                "arrives, or register an Audio handler",
+                "AsyncTTSSession: over %d audio frames are waiting and nothing reads "
+                "them, so the oldest are being dropped; read them with speak() "
+                "or audio(), or register an Audio handler",
                 self._queue.max_audio,
             )
 
@@ -426,18 +482,25 @@ class AsyncTTSSession:
             raise RuntimeError(
                 "the session is not open: use `with` / `async with`, or connect()"
             )
+        self._sent_at = time.monotonic()
         try:
             await ws.send(json.dumps(frame))
         except ConnectionClosed as exc:
-            raise await self._closed_error(ws, exc) from exc
+            error = await self._closed_error(ws, exc)
+            in_handler = asyncio.current_task() is self._reader
+            if frame["type"] != "Terminate" and not in_handler:
+                # The app sees it here, so leaving the block does not raise it again.
+                self._error_raised = True
+            raise error from exc
 
     async def _closed_error(self, ws: Any, exc: Exception) -> Exception:
         """
-        What a send on a socket that closed raises: the session's error, once
-        the reader has taken in the frames that arrived before the close.
+        What a send on a socket that closed raises: the API's error, known to
+        the receiver or, once it has taken in the frames that arrived before
+        the close, to the reader.
         """
 
-        if asyncio.current_task() is not self._reader:
+        if self._failure is None and asyncio.current_task() is not self._reader:
             try:
                 await asyncio.wait_for(self._stopped.wait(), timeout=1)
             except asyncio.TimeoutError:
@@ -447,7 +510,10 @@ class AsyncTTSSession:
         code, reason = close_code_and_reason(exc)
         if self._ws is not ws or code == 1000:  # closed by close() or cleanly
             return RuntimeError("the session is not open")
-        return error_from_close(code, reason)
+        error = self._failure or error_from_close(code, reason)
+        if error.request_id is None and self.begin is not None:
+            error.request_id = self.begin.id
+        return error
 
     async def _read_loop(self) -> None:
         try:
@@ -461,22 +527,32 @@ class AsyncTTSSession:
                 self._begun.set()
                 self._put(("closed", None, None))
 
-    async def _read_frames(self) -> None:
-        from websockets.exceptions import ConnectionClosed
+    async def _receive(self, ws: Any, frames: "asyncio.Queue[Any]") -> None:
+        """Takes every frame off the socket as it arrives; see
+        `TTSSession._receive`."""
 
-        ws = self._ws
-        while not self._stopped.is_set() and ws is not None:
-            try:
+        raw: Any = None
+        try:
+            while True:
                 raw = await ws.recv()
-            except ConnectionClosed as exc:
-                await self._on_closed(exc)
+                frames.put_nowait(raw)
+        except Exception as exc:
+            if self._ws is ws:
+                self._failure = failure_in(raw)  # an `Error` is the last frame
+            frames.put_nowait(exc)
+
+    async def _read_frames(self) -> None:
+        ws = self._ws
+        if ws is None:  # closed already
+            return
+        frames: "asyncio.Queue[Any]" = asyncio.Queue()
+        self._receiver = asyncio.create_task(self._receive(ws, frames))
+        while not self._stopped.is_set():
+            raw = await frames.get()
+            if isinstance(raw, Exception):  # the connection ended
+                await self._on_closed(raw)
                 return
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                if not self._stopped.is_set():
-                    await self._on_closed(exc)
-                return
+            self._heard_at = time.monotonic()
             if isinstance(raw, bytes):
                 continue
             try:
@@ -505,6 +581,8 @@ class AsyncTTSSession:
         elif kind == "Audio":
             if TTSEvents.Audio.value not in self._handlers:
                 self._put(("audio", event.flush_id, event.audio))
+            else:
+                await self._stay_active()
         elif kind == "FlushDone":
             self._put(("done", event.flush_id, None))
         elif kind == "Cancelled":
