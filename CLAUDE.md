@@ -17,7 +17,7 @@ aai.settings.api_key = os.environ["ASSEMBLYAI_API_KEY"]
 transcript = aai.Transcriber().transcribe(
     "https://assembly.ai/wildfires.mp3",
     config=aai.TranscriptionConfig(
-        speech_models=["universal-3-5-pro", "universal-2"],
+        speech_models=["assemblyai-stt-3-7", "universal-2"],
         speaker_labels=True,
     ),
 )
@@ -82,7 +82,7 @@ transcript = aai.Transcriber().transcribe("./recording.mp3")
 **With multiple features:**
 ```python
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     speaker_labels=True,
     sentiment_analysis=True,
     entity_detection=True,

@@ -209,7 +209,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-  speech_models=["universal-3-5-pro", "universal-2"],
+  speech_models=["assemblyai-stt-3-7", "universal-2"],
   language_detection=True
 )
 
@@ -246,7 +246,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-  speech_models=["universal-3-5-pro", "universal-2"],
+  speech_models=["assemblyai-stt-3-7", "universal-2"],
   language_detection=True
 )
 
@@ -280,7 +280,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-  speech_models=["universal-3-5-pro", "universal-2"],
+  speech_models=["assemblyai-stt-3-7", "universal-2"],
   language_detection=True
 )
 
@@ -312,7 +312,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-  speech_models=["universal-3-5-pro", "universal-2"],
+  speech_models=["assemblyai-stt-3-7", "universal-2"],
   language_detection=True
 )
 config.set_custom_spelling(
@@ -356,7 +356,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-  speech_models=["universal-3-5-pro", "universal-2"],
+  speech_models=["assemblyai-stt-3-7", "universal-2"],
   language_detection=True
 )
 
@@ -1269,7 +1269,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 
 async def main():
     config = aai.TranscriptionConfig(
-        speech_models=["universal-3-5-pro", "universal-2"],
+        speech_models=["assemblyai-stt-3-7", "universal-2"],
         speaker_labels=True,
     )
 
@@ -1399,7 +1399,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
 ).set_redact_pii(
     policies=[
@@ -1428,7 +1428,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
 ).set_redact_pii(
     policies=[
@@ -1462,7 +1462,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
     auto_chapters=True
 )
@@ -1490,7 +1490,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-  speech_models=["universal-3-5-pro", "universal-2"],
+  speech_models=["assemblyai-stt-3-7", "universal-2"],
   language_detection=True,
   summarization=True,
   summary_model=aai.SummarizationModel.informative,
@@ -1528,7 +1528,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
     content_safety=True
 )
@@ -1580,7 +1580,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
     sentiment_analysis=True
 )
@@ -1623,7 +1623,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
     entity_detection=True
 )
@@ -1652,7 +1652,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
     iab_categories=True
 )
@@ -1687,7 +1687,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
     auto_highlights=True
 )
@@ -2310,7 +2310,7 @@ transcriber = aai.Transcriber(config=config)
 transcriber.transcribe(
     "https://assembly.ai/wildfires.mp3",
     # overrides the above configuration on the `Transcriber` with the following
-    config=aai.TranscriptionConfig(speech_models=["universal-3-5-pro", "universal-2"], multichannel=True, disfluencies=True)
+    config=aai.TranscriptionConfig(speech_models=["assemblyai-stt-3-7", "universal-2"], multichannel=True, disfluencies=True)
 )
 ```
 
