@@ -211,6 +211,12 @@ def _emit_param_warnings(params: RealTimeParameters) -> None:
             "[Deprecation Warning] The speech model `u3-pro` is deprecated and will be removed in a future release. "
             "Please use `u3-rt-pro` instead."
         )
+    if params.speech_model == "whisper-rt":
+        logger.warning(
+            "[Deprecation Warning] The speech model `whisper-rt` is deprecated and retires on March 31, 2027. "
+            "Please use `assemblyai-stt-3-7-realtime` instead. "
+            "It supports fewer languages, so check that yours is covered before switching."
+        )
     if params.customer_support_audio_capture:
         logger.warning(
             "`customer_support_audio_capture=True` will record session audio. "
