@@ -124,6 +124,8 @@ The versioned path is the preferred import for new code. The prerecorded, sync a
 
 ### **Core Examples**
 
+The two prerecorded quickstarts use `assemblyai-stt-3-7` with `universal-2` as a fallback for languages it does not support. See the [STT-3.7 migration guide](https://www.assemblyai.com/docs/pre-recorded-audio/assemblyai-stt-3-7-migration-guide) for changes to defaults and fallback behavior.
+
 <details>
   <summary>Transcribe a local audio file</summary>
 
@@ -136,7 +138,7 @@ aai.settings.api_key = "YOUR_API_KEY"
 audio_file = "./example.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
     speaker_labels=True,
 )
@@ -162,7 +164,7 @@ aai.settings.api_key = "YOUR_API_KEY"
 audio_file = "https://assembly.ai/wildfires.mp3"
 
 config = aai.TranscriptionConfig(
-    speech_models=["universal-3-5-pro", "universal-2"],
+    speech_models=["assemblyai-stt-3-7", "universal-2"],
     language_detection=True,
     speaker_labels=True,
 )
