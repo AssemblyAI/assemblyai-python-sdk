@@ -65,6 +65,19 @@ def websocket_connect_async(
     return _ws_connect(uri, **kwargs)
 
 
+def _cancel_requested() -> bool:
+    """
+    Whether the current task itself is being cancelled, by `close()` or by
+    the event loop shutting down.
+
+    `Task.cancelling` is new in Python 3.11. Without it the two cases cannot
+    be told apart, so every `CancelledError` counts as a request.
+    """
+
+    cancelling = getattr(asyncio.current_task(), "cancelling", None)
+    return cancelling is None or cancelling() > 0
+
+
 class AsyncTTSSession:
     """
     A Text-to-Speech WebSocket session for asyncio: the counterpart of
@@ -539,5 +552,11 @@ class AsyncTTSSession:
                 result = handler(payload)
                 if asyncio.iscoroutine(result):
                     await result
+            except asyncio.CancelledError:
+                # Not an `Exception`: a handler that awaits a task it cancelled
+                # raises this too, and must not end the reader.
+                if _cancel_requested():
+                    raise
+                logger.exception("AsyncTTSSession handler for %s raised", event)
             except Exception:
                 logger.exception("AsyncTTSSession handler for %s raised", event)
