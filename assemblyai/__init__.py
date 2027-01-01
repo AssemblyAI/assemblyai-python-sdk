@@ -64,6 +64,7 @@ from .tts.v1 import (
     TTSTerminationEvent,
     TTSWord,
     TTSWordBoundariesEvent,
+    TTSWordTimestampsEvent,
 )
 from .types import (
     ActionItem,
@@ -270,6 +271,7 @@ __all__ = [
     "TTSTerminationEvent",
     "TTSWord",
     "TTSWordBoundariesEvent",
+    "TTSWordTimestampsEvent",
     "TextToSpeech",
     "Transcriber",
     "TranscriptionConfig",
