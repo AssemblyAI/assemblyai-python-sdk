@@ -1,6 +1,7 @@
 import inspect
 import logging
 import queue
+import socket
 import threading
 import time
 from typing import Any, Dict, Generator, Iterable, Optional, Union
@@ -13,16 +14,20 @@ from websockets.sync.client import ClientConnection
 from websockets.sync.client import connect as _ws_sync_connect
 
 from ._base import (
+    _CLOSE_WAIT_SEC,
+    _MAX_QUEUE,
     _as_bytes_chunk,
     _BaseStreamingClient,
     _build_headers,
     _build_http_base_url,
     _build_uri,
+    _connection_lost_error,
     _dump_model,
     _dump_model_json,
     _emit_param_warnings,
     _normalize_min_turn_silence,
     _resolve_options,
+    _termination_missing_error,
     _user_agent,
     _warn_connect_only_session_params,
 )
@@ -46,6 +51,18 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
+# Settings of the connection, as far as the installed websockets has them.
+_WS_SETTINGS: Dict[str, Any] = {
+    name: value
+    for name, value in (
+        ("close_timeout", _CLOSE_WAIT_SEC),
+        # The write thread sends the pings.
+        ("ping_interval", None),
+        ("max_queue", _MAX_QUEUE),
+    )
+    if name in inspect.signature(_ws_sync_connect).parameters
+}
+
 # The sync ``connect()`` TLS parameter is ``ssl`` from websockets 13 on and
 # ``ssl_context`` before (``setup.py`` allows ``websockets>=11.0``).
 _WS_SSL_KW = (
@@ -59,6 +76,7 @@ def websocket_connect(uri: str, **kwargs: Any) -> ClientConnection:
     ``wss://`` URIs use the context from ``_create_tls_context()``. Module-level
     indirection so tests can patch a single attribute.
     """
+    kwargs = {**_WS_SETTINGS, **kwargs}
     if urlsplit(uri).scheme == "wss":
         kwargs[_WS_SSL_KW] = _create_tls_context()
     return _ws_sync_connect(uri, **kwargs)
@@ -102,6 +120,9 @@ class RealTimeTranscriber(_BaseStreamingClient):
         # is provided by `_stop_event.set()` (write side) + `recv(timeout=1)`
         # (read side), which together give a happens-before within ~1s.
         self._pending_close_error: Optional[Exception] = None
+        # Cleared during a send.
+        self._send_done = threading.Event()
+        self._send_done.set()
 
     def connect(self, params: RealTimeParameters) -> None:
         """Open the WebSocket session and start the read/write threads.
@@ -128,6 +149,7 @@ class RealTimeTranscriber(_BaseStreamingClient):
             self._connect_started = True
 
         _emit_param_warnings(params)
+        self._set_audio_format(params)
 
         uri = _build_uri(self._options.api_host, params)
         headers = _build_headers(self._options)
@@ -186,10 +208,12 @@ class RealTimeTranscriber(_BaseStreamingClient):
         """Stop the read/write threads and close the WebSocket.
 
         Pass ``terminate=True`` for a graceful close — the client sends a
-        ``TerminateSession`` frame and waits up to ``options.terminate_timeout``
-        seconds for the server's ``TerminationEvent`` (which reports total
-        audio duration). Without ``terminate=True`` the WebSocket is closed
-        without notifying the server.
+        ``TerminateSession`` frame and waits for the last turns and the
+        server's ``TerminationEvent`` (which reports total audio duration).
+        If that has not come ``options.terminate_timeout`` seconds after the
+        server can be through with the audio, an ``Error`` is dispatched.
+        Without ``terminate=True`` the WebSocket is closed without notifying
+        the server.
         """
         # Enqueue Terminate even when stop is already set: `_write_message`
         # bypasses the stop gate for TerminateSession so the frame still
@@ -205,9 +229,11 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 self._read_thread.is_alive()
                 and threading.current_thread() is not self._read_thread
             ):
-                self._stop_event.wait(timeout=self._options.terminate_timeout)
+                self._wait_for_termination()
 
         self._stop_event.set()
+        # The write thread ends only when its send does.
+        self._end_blocked_send()
 
         current = threading.current_thread()
         for thread in (self._read_thread, self._write_thread):
@@ -220,13 +246,53 @@ class RealTimeTranscriber(_BaseStreamingClient):
 
         self._close_websocket()
 
+    def _wait_for_termination(self) -> None:
+        if not self._options.terminate_timeout:
+            return
+        asked_at = time.monotonic()
+        while not self._stop_event.is_set():
+            left = self._termination_wait_left(asked_at)
+            if left <= 0:
+                # The read thread dispatches the messages it already has, which
+                # can wait for a handler, and then reports this.
+                self._pending_close_error = _termination_missing_error(
+                    time.monotonic() - asked_at
+                )
+                return
+            if not self._write_thread.is_alive():
+                try:
+                    self._send(b"")
+                except websockets.exceptions.ConnectionClosed:
+                    pass  # the read thread reports it
+            self._stop_event.wait(timeout=min(left, 1))
+
     def _close_websocket(self) -> None:
         if not self._websocket:
             return
+        # `close()` waits for the send in progress.
+        self._end_blocked_send()
         try:
             self._websocket.close()
         except (OSError, websockets.exceptions.WebSocketException) as exc:
             logger.debug("Error closing websocket: %s", exc)
+
+    def _end_blocked_send(self) -> None:
+        """Drop the connection if the send in progress does not finish soon."""
+        if not self._send_done.wait(timeout=_CLOSE_WAIT_SEC):
+            self._drop_connection()
+
+    def _drop_connection(self) -> None:
+        """End the connection without a closing handshake.
+
+        Wakes a thread that is blocked in a send, which `close()` does not do.
+        """
+        sock = getattr(self._websocket, "socket", None)
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError as exc:
+            logger.debug("Error shutting down the socket: %s", exc)
 
     def stream(
         self,
@@ -283,7 +349,7 @@ class RealTimeTranscriber(_BaseStreamingClient):
             except queue.Empty:
                 if self._stop_event.is_set():
                     return
-                continue
+                data = b""
 
             # TerminateSession bypasses the stop gate so disconnect(terminate=True)
             # can always send it, even when stop is set between put() and the
@@ -294,9 +360,9 @@ class RealTimeTranscriber(_BaseStreamingClient):
 
             try:
                 if isinstance(data, bytes):
-                    self._websocket.send(data)
+                    self._send(data)
                 elif isinstance(data, BaseModel):
-                    self._websocket.send(_dump_model_json(data))
+                    self._send(_dump_model_json(data))
                 else:
                     raise ValueError(f"Attempted to send invalid message: {type(data)}")
             except websockets.exceptions.ConnectionClosed as exc:
@@ -305,33 +371,61 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 self._pending_close_error = exc
                 self._stop_event.set()
                 return
+            self._note_sent(data)
 
             if is_terminate:
                 return
+
+    def _send(self, frame: Union[bytes, str]) -> None:
+        """Send ``frame``, after a ping if one is due.
+
+        An empty ``frame`` is not sent: the server ends the session on it.
+        """
+        if not self._websocket:
+            raise ValueError("Not connected to the WebSocket server")
+        self._send_started_at = time.monotonic()
+        self._send_done.clear()
+        try:
+            if self._ping_due():
+                self._pinged_at = time.monotonic()
+                self._pong_received = self._websocket.ping().is_set
+            if frame:
+                self._websocket.send(frame)
+        finally:
+            self._send_started_at = None
+            self._send_done.set()
 
     def _read_message(self) -> None:
         while True:
             if not self._websocket:
                 raise ValueError("Not connected to the WebSocket server")
 
-            # After a write-thread close, keep reading past stop: recv() still
-            # returns the frames received before the close (a final Turn, the
-            # server's Error) and then raises the close itself.
+            # After a write-thread close, or when no Termination came in time,
+            # keep reading past stop: recv() still returns the frames received
+            # before (a final Turn, the server's Error).
             if self._stop_event.is_set() and self._pending_close_error is None:
                 return
 
+            # When no Termination came in time, only the messages that are here
+            # already: more can keep coming for a minute.
+            gave_up = isinstance(self._pending_close_error, RealTimeError)
             try:
-                message_data = self._websocket.recv(timeout=1)
+                message_data = self._websocket.recv(timeout=0.1 if gave_up else 1)
             except TimeoutError:
                 if self._pending_close_error is not None:
                     pending, self._pending_close_error = self._pending_close_error, None
                     self._report_connection_closed(pending)
+                    return
+                if self._connection_lost():
+                    self._drop_connection()
+                    self._report_connection_closed(_connection_lost_error())
                     return
                 continue
             except websockets.exceptions.ConnectionClosed as exc:
                 self._report_connection_closed(exc)
                 return
 
+            self._heard_at = time.monotonic()
             message = self._read_event(message_data)
 
             if isinstance(message, ErrorEvent):
@@ -340,6 +434,8 @@ class RealTimeTranscriber(_BaseStreamingClient):
                 self._handle_warning(message)
             elif message:
                 self._handle_message(message)
+                if isinstance(message, TerminationEvent):
+                    return
 
     def _handle_message(self, message: EventMessage) -> None:
         if isinstance(message, TerminationEvent):

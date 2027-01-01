@@ -3140,6 +3140,32 @@ def test_options_zero_values_are_accepted():
     assert opts.terminate_timeout == 0
 
 
+def test_stream_skips_empty_chunks(mocker: MockFixture):
+    # Given: a connected client
+    fake_ws = _FakeWebSocket(recv_script=[])
+    mocker.patch(
+        "assemblyai.streaming.v3.client.websocket_connect", return_value=fake_ws
+    )
+    client = StreamingClient(
+        StreamingClientOptions(
+            api_key="test", api_host="api.example.com", terminate_timeout=0.2
+        )
+    )
+    client.connect(StreamingParameters(sample_rate=16000))
+
+    # When: a source yields empty chunks between the audio
+    client.stream([b"x", b"", bytearray(), b"yy"])
+    client.stream(b"")
+    client.disconnect(terminate=True)
+
+    # Then: only the audio is sent, since the server ends the session on an
+    # empty frame
+    assert [frame for frame in fake_ws.sent if isinstance(frame, bytes)] == [
+        b"x",
+        b"yy",
+    ]
+
+
 @pytest.mark.parametrize("wrap", [bytearray, memoryview])
 def test_client_stream_accepts_bytes_like_buffer(mocker: MockFixture, wrap):
     _disable_rw_threads(mocker)
