@@ -1,6 +1,7 @@
 """Helpers shared by the sync and async Text-to-Speech sessions."""
 
 import asyncio
+import json
 import platform
 import ssl
 import warnings
@@ -13,6 +14,7 @@ from ..__version__ import __version__
 from ..types import Settings
 from .v1.api import _RETRYABLE_STATUSES
 from .v1.models import TTSConfig, TTSContainer, TTSEncoding, TTSError
+from .v1.ws_models import error_from_frame
 
 # The route of the WebSocket API, after the host and any path prefix of
 # `settings.tts_base_url`.
@@ -20,10 +22,18 @@ WS_PATH = "/v1/ws"
 # Characters a single `Generate` frame may carry (Unicode code points) when
 # `Begin` does not report the limit in force.
 MAX_GENERATE_CHARS = 2000
-# Audio frames queued for pulling before the oldest is dropped: about 160 s
-# at the API's ~80 ms per frame. Bounds memory when audio is not read, or is
-# read more slowly than it arrives.
+# Audio frames queued for pulling before the oldest is dropped, on a connection
+# whose audio nobody reads: about 160 s at the API's ~80 ms per frame.
 PULL_QUEUE_FRAMES = 2000
+# Seconds without a frame either way after which the API closes a session that
+# sets no `inactivity_timeout`.
+INACTIVITY_TIMEOUT = 120
+# Seconds without a frame from the API after which leaving a session stops
+# waiting: a little over the 30 s after which the API itself ends a session
+# whose remaining audio does not come, so that its error arrives first.
+TERMINATE_TIMEOUT = 35.0
+# Seconds that `close()` waits at most for a handler that still runs.
+HANDLER_WAIT = 10.0
 
 # An item `audio()` reads: (kind, flush_id or cancel id, payload). `audio`
 # items carry a request's audio; the markers `done` and `cancelled` end a
@@ -36,13 +46,17 @@ class PullBuffer:
     The items `audio()` reads, in arrival order.
 
     Markers are always kept, since an `audio()` iteration ends only at one.
-    Past `max_audio` audio frames, the oldest audio frame is dropped.
+    Past `max_audio` audio frames, the oldest audio frame is dropped, but only
+    until an `audio()` iteration has started: an app that plays the audio as
+    it reads it falls behind the API, which sends it several times faster.
     """
 
     def __init__(self, max_audio: int) -> None:
         self.max_audio = max_audio
+        self.read = False  # an `audio()` iteration has started
         self._items: Deque[PullItem] = deque()
         self._audio = 0
+        self._done_through = -1  # the last request read to its `FlushDone`
 
     def __len__(self) -> int:
         return len(self._items)
@@ -54,7 +68,7 @@ class PullBuffer:
         if item[0] != "audio":
             return False
         self._audio += 1
-        if self._audio <= self.max_audio:
+        if self.read or self._audio <= self.max_audio:
             return False
         for index, queued in enumerate(self._items):
             if queued[0] == "audio":
@@ -71,7 +85,19 @@ class PullBuffer:
         item = self._items.popleft()
         if item[0] == "audio":
             self._audio -= 1
+        elif item[0] == "done":
+            self._done_through = item[1]
         return item
+
+    def check_unread(self, flush_id: int) -> None:
+        """Refuses a request that has been read past: nothing more comes for it."""
+
+        if flush_id <= self._done_through:
+            raise ValueError(
+                f"flush_id {flush_id} is no longer readable: an iteration already "
+                f"read through flush_id {self._done_through}, and requests are "
+                "served in order, so read each one once, in order"
+            )
 
 
 def max_generate_chars(begin: Any) -> int:
@@ -180,6 +206,18 @@ def handshake_error(exc: BaseException) -> TTSError:
     return TTSError(
         f"WebSocket handshake failed: {exc}", status_code=status, retryable=retryable
     )
+
+
+def failure_in(raw: Any) -> Optional[TTSError]:
+    """The `TTSError` of `raw`, a frame as it was received, if it is an `Error`."""
+
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("type") != "Error":
+        return None
+    return error_from_frame(data)
 
 
 def _user_agent() -> str:
