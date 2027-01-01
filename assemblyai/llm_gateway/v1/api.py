@@ -1,5 +1,5 @@
 import json
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Union
 
 import httpx
 
@@ -46,6 +46,10 @@ def _error_from_response(response: httpx.Response) -> types.LLMGatewayError:
 
     if not message:
         message = f"LLM Gateway request failed with status {response.status_code}"
+    if errors:
+        # The message of a refused request is only "invalid request body". The
+        # reasons are part of the text, which is what a log or traceback shows.
+        message = f"{message}: {'; '.join(str(error) for error in errors)}"
 
     return types.LLMGatewayError(
         message,
@@ -72,6 +76,22 @@ def _iter_stream_lines(response: httpx.Response) -> Iterator[str]:
         yield from response.iter_lines()
     except httpx.TransportError as error:
         raise _cut_error(error) from error
+
+
+def _read_to_end(lines: Iterator[str]) -> None:
+    """
+    Reads what is left of a stream after its `[DONE]`.
+
+    httpx keeps a connection for the next request only if the response was read
+    to its end, and the end can arrive in a packet of its own. The answer is
+    complete by then, so a cut here is not an error.
+    """
+
+    try:
+        for _ in lines:
+            pass
+    except types.LLMGatewayError:
+        pass
 
 
 def list_models(
@@ -106,7 +126,7 @@ def create_completion(
     client: httpx.Client,
     *,
     base_url: str,
-    timeout: float,
+    timeout: Union[float, httpx.Timeout],
     body: Dict[str, Any],
 ) -> models.LLMGatewayChatCompletion:
     """
@@ -155,11 +175,13 @@ def stream_completion(
             response.read()
             raise _error_from_response(response)
 
-        for line in _iter_stream_lines(response):
+        lines = _iter_stream_lines(response)
+        for line in lines:
             if not line.startswith("data: "):
                 continue
             payload = line[len("data: ") :].strip()
             if payload == "[DONE]":
+                _read_to_end(lines)
                 break
             yield models.LLMGatewayCompletionChunk.parse_obj(json.loads(payload))
 
@@ -168,7 +190,7 @@ def create_understanding(
     client: httpx.Client,
     *,
     base_url: str,
-    timeout: float,
+    timeout: Union[float, httpx.Timeout],
     body: Dict[str, Any],
 ) -> models.LLMGatewayUnderstandingResponse:
     """
@@ -214,7 +236,7 @@ def create_decision(
     client: httpx.Client,
     *,
     base_url: str,
-    timeout: float,
+    timeout: Union[float, httpx.Timeout],
     body: Dict[str, Any],
 ) -> models.LLMGatewayDecisionResponse:
     """

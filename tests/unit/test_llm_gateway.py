@@ -194,6 +194,31 @@ def test_error_carries_metadata_errors_list(httpx_mock: HTTPXMock):
     assert exc_info.value.errors == ["target_languages is empty"]
 
 
+def test_error_text_names_the_reasons(httpx_mock: HTTPXMock):
+    # Given a refusal whose reasons are in the envelope's error list only
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.BAD_REQUEST,
+        json={
+            "message": "invalid request body",
+            "code": 400,
+            "request_id": "req-1",
+            "metadata": {"errors": ["model a does not support stream", "b is empty"]},
+        },
+    )
+
+    # When the request fails
+    with pytest.raises(aai.LLMGatewayError) as exc_info:
+        aai.LLMGateway().chat.completions.create(model="a", messages=[])
+
+    # Then its text, which is what a log shows, names them
+    assert str(exc_info.value) == (
+        "invalid request body: model a does not support stream; b is empty"
+    )
+    assert exc_info.value.errors == ["model a does not support stream", "b is empty"]
+
+
 def test_error_handles_legacy_auth_error_envelope(httpx_mock: HTTPXMock):
     # Given a mocked 401 response using the legacy auth-middleware envelope
     # ({"error", "status", "request_id"} — raised before any route handler runs)
@@ -447,6 +472,100 @@ def test_chat_completions_stream_raises_llm_gateway_error_when_cut(
     assert "cut" in str(exc.value)
     assert exc.value.status_code == 200
     assert isinstance(exc.value.__cause__, httpx.RemoteProtocolError)
+
+
+def test_chat_completions_stream_is_read_to_its_end(httpx_mock: HTTPXMock):
+    # Given a stream whose body ends in a packet of its own, after `[DONE]`
+    ended = []
+
+    def body():
+        yield _hello_event()
+        yield b"data: [DONE]\n\n"
+        ended.append(True)
+
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        stream=IteratorStream(body()),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    # When consuming it
+    stream = aai.LLMGateway().chat.completions.create(
+        model="claude-sonnet-5",
+        messages=[{"role": "user", "content": "Hi"}],
+        stream=True,
+    )
+    received = [chunk.choices[0].delta.content for chunk in stream]
+
+    # Then the body is read to its end, without which httpx would close the
+    # connection instead of keeping it for the next request
+    assert received == ["Hello"]
+    assert ended == [True]
+
+
+def test_chat_completions_stream_ignores_a_cut_after_done(httpx_mock: HTTPXMock):
+    # Given a stream whose connection drops after `[DONE]`
+    httpx_mock.add_response(
+        url=COMPLETIONS_URL,
+        method="POST",
+        status_code=httpx.codes.OK,
+        stream=IteratorStream(_cut_after(_hello_event(), b"data: [DONE]\n\n")),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    # When consuming it
+    stream = aai.LLMGateway().chat.completions.create(
+        model="claude-sonnet-5",
+        messages=[{"role": "user", "content": "Hi"}],
+        stream=True,
+    )
+    received = [chunk.choices[0].delta.content for chunk in stream]
+
+    # Then the answer is complete, and nothing is raised
+    assert received == ["Hello"]
+
+
+# The settings of a client, and the read timeouts of its buffered requests and
+# of its streams.
+TIMEOUTS = [
+    pytest.param({}, 600.0, 30.0, id="default"),
+    pytest.param({"llm_gateway_http_timeout": 5.0}, 5.0, 5.0, id="set"),
+    pytest.param(
+        {"llm_gateway_http_timeout": 30.0}, 30.0, 30.0, id="set-to-the-default"
+    ),
+]
+
+
+@pytest.mark.parametrize("settings, buffered, streamed", TIMEOUTS)
+@pytest.mark.httpx_mock(can_send_already_matched_responses=True)
+def test_read_timeouts(httpx_mock: HTTPXMock, settings, buffered, streamed):
+    # Given a client with these settings
+    httpx_mock.add_response(status_code=httpx.codes.BAD_REQUEST, json={})
+    gateway = aai.LLMGateway(
+        client=aai.Client(settings=aai.Settings(api_key="test", **settings))
+    )
+    messages = [{"role": "user", "content": "Hi"}]
+
+    # When it sends each kind of request
+    for request in (
+        lambda: gateway.chat.completions.create(model="gpt-5.5", messages=messages),
+        lambda: gateway.understanding.create(transcript_id="t1", request={}),
+        lambda: gateway.decisions.create(model="gpt-6-luna", input="", questions=[]),
+        lambda: list(
+            gateway.chat.completions.create(
+                model="gpt-5.5", messages=messages, stream=True
+            )
+        ),
+    ):
+        with pytest.raises(aai.LLMGatewayError):
+            request()
+
+    # Then a buffered one waits for the whole answer, and a stream for a chunk
+    timeouts = [r.extensions["timeout"] for r in httpx_mock.get_requests()]
+    assert [t["read"] for t in timeouts] == [buffered, buffered, buffered, streamed]
+    assert {t["connect"] for t in timeouts} == {streamed}
 
 
 _UNDERSTANDING_RESPONSE = {

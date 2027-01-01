@@ -166,7 +166,7 @@ class Settings(BaseSettings):
     "The base URL for the LLM Gateway API (used by `LLMGateway`/`AsyncLLMGateway`). Set `https://llmgw.eu.assemblyai.com` to keep requests in the EU data zone."
 
     llm_gateway_http_timeout: float = 30.0
-    "The HTTP timeout for LLM Gateway requests"
+    "The HTTP timeout for LLM Gateway requests. Like every httpx timeout it bounds each socket operation (connecting, the wait for each chunk of a stream), not the response as a whole. When it is not set, a request that is not streamed waits up to 600 seconds for its answer, which arrives only when the model has written all of it."
 
     tts_base_url: str = "https://tts.us.assemblyai.com"
     "The base URL for the Text-to-Speech API (used by `TextToSpeech`/`AsyncTextToSpeech`). Set `https://tts.eu.assemblyai.com` to keep requests in the EU data zone."
@@ -189,6 +189,14 @@ class Settings(BaseSettings):
 
         class Config:
             env_prefix = "assemblyai_"
+
+    def _is_set(self, name: str) -> bool:
+        """
+        Reports whether a setting was given a value, in code or by its
+        environment variable, rather than left at its default.
+        """
+
+        return name in (self.model_fields_set if pydantic_v2 else self.__fields_set__)
 
 
 class TranscriptStatus(str, Enum):

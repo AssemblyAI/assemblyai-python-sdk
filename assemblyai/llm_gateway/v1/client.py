@@ -142,7 +142,7 @@ class CompletionsResource(_base._BaseResource):
         return api.create_completion(
             self._gateway.client.http_client,
             body=body,
-            **self._http_options,
+            **self._buffered_http_options,
         )
 
 
@@ -177,7 +177,7 @@ class UnderstandingResource(_base._BaseResource):
             body=_base.understanding_body(
                 transcript_id=transcript_id, request=request, extra=kwargs
             ),
-            **self._http_options,
+            **self._buffered_http_options,
         )
 
     def validate(
@@ -254,7 +254,7 @@ class DecisionsResource(_base._BaseResource):
             body=_base.decision_body(
                 model=model, input=input, questions=questions, extra=extra
             ),
-            **self._http_options,
+            **self._buffered_http_options,
         )
 
 

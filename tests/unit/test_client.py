@@ -30,6 +30,21 @@ def test_reset_client_on_settings_change():
     assert transcriber._client.settings.api_key == "test"
 
 
+def test_reset_client_when_a_setting_is_set_to_its_default(monkeypatch):
+    # Given: the default client, built while a setting was left alone
+    monkeypatch.setattr(aai, "settings", aai.Settings(api_key="test"))
+    monkeypatch.setattr(aai.Client, "_default", None)
+    client = aai.Client.get_default()
+    assert aai.Client.get_default() is client
+
+    # When: the setting is set to the value it has
+    aai.settings.llm_gateway_http_timeout = 30.0
+
+    # Then: the default client is built again, and knows that it was set
+    assert not client.settings._is_set("llm_gateway_http_timeout")
+    assert aai.Client.get_default().settings._is_set("llm_gateway_http_timeout")
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_forked_child_does_not_share_the_parents_connections():
     with serving(b"{}", _JSON_HEADERS) as server:

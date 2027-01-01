@@ -1940,7 +1940,7 @@ except aai.LLMGatewayError as error:
 
 - `.status_code` — the HTTP status
 - `.request_id` — for support correlation
-- `.errors` — validation messages when the server sent any (e.g. a failed `understanding.validate()`), `None` otherwise
+- `.errors` — validation messages when the server sent any (e.g. a failed `understanding.validate()`), `None` otherwise. They are part of `str(error)` too
 
 A stream sends its request when iteration starts, so for a stream the iteration raises the error: before the first chunk if the request is refused, or after the chunks already received if the body is cut mid-stream (retry the request then).
 
@@ -1956,7 +1956,9 @@ import assemblyai as aai
 # for the EU data zone: https://llmgw.eu.assemblyai.com
 aai.settings.llm_gateway_base_url = "https://llmgw.us.assemblyai.com"
 
-# The HTTP timeout in seconds for LLM Gateway requests, default is 30.0
+# The HTTP timeout in seconds for LLM Gateway requests, default is 30.0.
+# When it is not set, a request without stream=True waits up to 600 seconds for
+# its answer, which arrives only when the model has written all of it.
 aai.settings.llm_gateway_http_timeout = 60.0
 ```
 

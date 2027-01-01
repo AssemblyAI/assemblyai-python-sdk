@@ -379,14 +379,26 @@ class Client:
         """
         from . import settings as default_settings
 
-        if cls._default is None or cls._default.settings != default_settings:
+        if not _built_from(cls._default, default_settings):
             with cls._lock:
-                if cls._default is None or cls._default.settings != default_settings:
+                if not _built_from(cls._default, default_settings):
                     cls._default = cls(
                         settings=default_settings, api_key_required=api_key_required
                     )
 
         return cls._default
+
+
+def _built_from(client: Optional[Client], settings: types.Settings) -> bool:
+    """
+    Reports whether `client` has these settings: the same ones set, to the same
+    values. A setting that is set to its default value can mean something else
+    than one that is not set, see `Settings._is_set`.
+    """
+
+    return client is not None and (
+        client.settings.dict(exclude_unset=True) == settings.dict(exclude_unset=True)
+    )
 
 
 def _resolve_client(
