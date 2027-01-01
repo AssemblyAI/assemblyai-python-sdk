@@ -46,7 +46,7 @@ aai.settings.api_key = "your-key"
 - `aai.Transcript` — Result object with `.text`, `.status`, `.utterances`, `.words`, `.chapters`, `.entities`, `.sentiment_analysis`. Methods: `get_sentences()`, `get_paragraphs()`, `export_subtitles_srt()`, `export_subtitles_vtt()`
 - `aai.SyncTranscriber` — Synchronous pre-recorded transcription: audio in, transcript out, one request (no polling). Methods: `transcribe()`, `transcribe_live()`, `open_live()`, `transcribe_async()`, `warm()`
 - `aai.AsyncSyncTranscriber` — Asyncio counterpart of `SyncTranscriber`. Same input types, config, result, and errors; `transcribe()`, `transcribe_live()` and `warm()` are coroutines; `open_live()` returns an `AsyncLiveSession`. Owns an HTTP pool: use `async with` or `await aclose()`, or pass an `aai.AsyncClient` to share one
-- `aai.SyncTranscriptionConfig` — Sync options: `model` (default `universal-3-5-pro`), `prompt`, `keyterms_prompt`, `conversation_context`, `language_codes`, `timestamps`, `sample_rate`, `channels`
+- `aai.SyncTranscriptionConfig` — Sync options: `model` (set `universal-3-6-pro`; the default, `universal-3-5-pro`, is retired and routed to it), `prompt`, `keyterms_prompt`, `conversation_context`, `language_codes`, `timestamps`, `sample_rate`, `channels`
 - `aai.SyncTranscriptResponse` — Sync result: `.text`, `.words` (`SyncWord` with `confidence` always, `start`/`end` only when `timestamps=True`), `.confidence`, `.audio_duration_ms`, `.session_id`, `.request_time_ms`, `.post_speech_ms` (live uploads only)
 - `aai.DictationTranscriber` — Dictation API: audio uploaded as it is spoken over one live request, transcript (and optional LLM pass) out. Methods: `open_live()` (push-style `DictationLiveSession`: `write()`/`close()`/`result()`/`abort()`), `transcribe_live()` (iterable, file object, bytes or path), `warm()`. There is no buffered `transcribe()`: every entry point posts to `/v1/transcribe/live`
 - `aai.AsyncDictationTranscriber` — Asyncio counterpart of `DictationTranscriber`; `open_live()` returns an `AsyncDictationLiveSession`. Owns an HTTP pool: use `async with` or `await aclose()`
@@ -173,7 +173,7 @@ import assemblyai as aai
 
 aai.settings.api_key = os.environ["ASSEMBLYAI_API_KEY"]
 
-result = aai.SyncTranscriber().transcribe("./call.wav")
+result = aai.SyncTranscriber().transcribe("./call.wav", config=aai.SyncTranscriptionConfig(model="universal-3-6-pro"))
 print(result.text, result.session_id)
 for w in result.words:
     print(w.text, w.confidence)  # w.start/w.end need timestamps=True (see below)
@@ -185,7 +185,8 @@ pass a path/bytes or use `Transcriber` for URL ingestion.
 **Config** (all optional):
 ```python
 config = aai.SyncTranscriptionConfig(
-    prompt="Transcribe verbatim. Preserve disfluencies.",  # max 4096 chars
+    model="universal-3-6-pro",
+    prompt="Phone call about booking a flight.",  # describes the audio; max 4096 chars
     keyterms_prompt=["AssemblyAI", "Universal", "U3-Pro"], # max 2048 chars total
     language_codes=["es"],                                 # or e.g. ["en", "es"] for multilingual; defaults to English
 )
@@ -200,6 +201,7 @@ turns first), not rejected; oldest turns are likewise dropped first when over th
 model token budget.
 ```python
 config = aai.SyncTranscriptionConfig(
+    model="universal-3-6-pro",
     conversation_context=[
         "I'd like to book a flight to Denver.",
         "Sure, what date were you thinking?",
@@ -219,7 +221,7 @@ ja, ur, zh, ko, ca, gl, ru, ro, et, fa, yue, af, mr, zu, xh, nn.
 `start`/`end` are `None`. `timestamps=True` computes accurate per-word timings for a
 small latency cost:
 ```python
-config = aai.SyncTranscriptionConfig(timestamps=True)
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro", timestamps=True)
 result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
 for w in result.words:
     print(w.text, w.start, w.end)  # milliseconds
@@ -228,7 +230,7 @@ for w in result.words:
 **Raw PCM** (S16LE) needs `sample_rate` + `channels`; WAV reads them from its header.
 Setting either field routes the audio as `audio/pcm`, and both must be present:
 ```python
-config = aai.SyncTranscriptionConfig(sample_rate=16000, channels=1)
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro", sample_rate=16000, channels=1)
 result = aai.SyncTranscriber().transcribe(raw_pcm_bytes, config=config)
 ```
 
@@ -246,7 +248,7 @@ def mic_chunks():
     while recording:
         yield stream.read(4096)
 
-result = aai.SyncTranscriber().transcribe_live(mic_chunks())
+result = aai.SyncTranscriber().transcribe_live(mic_chunks(), config=aai.SyncTranscriptionConfig(model="universal-3-6-pro"))
 ```
 For callback-driven sources (most microphone libraries, WebRTC, telephony) use the
 push-style session instead; `write()` is thread-safe and never blocks:
@@ -286,7 +288,8 @@ import assemblyai as aai
 aai.settings.api_key = os.environ["ASSEMBLYAI_API_KEY"]
 
 async def main():
-    async with aai.AsyncSyncTranscriber() as transcriber:
+    config = aai.SyncTranscriptionConfig(model="universal-3-6-pro")
+    async with aai.AsyncSyncTranscriber(config=config) as transcriber:
         asyncio.create_task(transcriber.warm())   # optional: fire as recording starts
         audio = await record_until_done()
         result = await transcriber.transcribe(audio)
@@ -310,8 +313,10 @@ server (`bad_audio`, `audio_too_short`, `audio_too_large`, `capacity_exceeded`,
 `inference_timeout`, …) — and `.retry_after` (seconds) on 429/503. Audio limits: 80 ms–120 s,
 ≤40 MB, 16-bit, mono/stereo, sample rate ∈ {8000, 16000, 22050, 24000, 32000, 44100, 48000}.
 
-**Model**: `config.model` defaults to `"universal-3-5-pro"` and is sent as the `X-AAI-Model`
-routing header (`aai.SyncSpeechModel.universal_3_5_pro`).
+**Model**: set `config.model` to `"universal-3-6-pro"`. It is a plain string, sent as the
+`X-AAI-Model` routing header. Left unset it is `"universal-3-5-pro"`
+(`aai.SyncSpeechModel.universal_3_5_pro`), a retired model whose requests the API routes to
+`universal-3-6-pro`.
 
 **Pre-warming the connection**: the sync API is one request/response, so a `transcribe()`
 that connects on demand pays the full DNS + TCP + TLS handshake on the critical path —
@@ -321,7 +326,8 @@ spend that setup concurrently; the next `transcribe()` reuses the open connectio
 ```python
 aai.settings.keepalive_expiry = 120          # optional: hold idle connections 120s
 
-with aai.SyncTranscriber() as transcriber:
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro")
+with aai.SyncTranscriber(config=config) as transcriber:
     transcriber.warm()                       # fire as recording starts
     audio = record_until_done()
     result = transcriber.transcribe(audio)   # reuses the hot connection
@@ -339,7 +345,7 @@ that is shorter (`tts_keepalive_expiry` overrides both).
 
 ## Streaming (real-time)
 
-Use `universal-3-5-pro` as the streaming model — it's the flagship and what every example below targets. Two clients with identical option/event/handler surfaces: `RealTimeTranscriber` (threaded) and `AsyncRealTimeTranscriber` (asyncio).
+Always name the model in `speech_model`: `assemblyai-stt-3-7-realtime-agent` for voice agents and most live audio (what the examples below use), or `assemblyai-stt-3-7-realtime` for meetings, live captions and speaker labels. Both names need `assemblyai` 1.10.1 or later; older versions reject them with a validation error. Two clients with identical option/event/handler surfaces: `RealTimeTranscriber` (threaded) and `AsyncRealTimeTranscriber` (asyncio).
 
 The former `Streaming*` names (`StreamingClient`, `AsyncStreamingClient`, `StreamingClientOptions`, `StreamingParameters`, `StreamingSessionParameters`, `StreamingEvents`, `StreamingError`, `StreamingErrorCodes`) are aliases bound to the same objects, so existing code keeps working; prefer the `RealTime*` names in new code.
 
@@ -372,7 +378,7 @@ client = RealTimeTranscriber(RealTimeTranscriberOptions(api_key=os.environ["ASSE
 client.on(RealTimeEvents.Turn, on_turn)
 client.on(RealTimeEvents.Error, on_error)
 client.connect(RealTimeParameters(
-    sample_rate=16000, speech_model="universal-3-5-pro",
+    sample_rate=16000, speech_model="assemblyai-stt-3-7-realtime-agent",
 ))
 try:
     client.stream(audio_bytes_or_iterable)
@@ -397,7 +403,7 @@ async def main():
     ) as client:
         client.on(RealTimeEvents.Turn, on_turn)
         await client.connect(RealTimeParameters(
-            sample_rate=16000, speech_model="universal-3-5-pro",
+            sample_rate=16000, speech_model="assemblyai-stt-3-7-realtime-agent",
         ))
         await client.stream(audio_async_generator)  # async iterable of bytes
 
@@ -409,13 +415,12 @@ asyncio.run(main())
 **Voice-agent tuning** (knobs that matter most when building a voice agent):
 ```python
 RealTimeParameters(
-    sample_rate=8000, speech_model="universal-3-5-pro", encoding="pcm_mulaw",  # telephony
-    prompt="Transcribe verbatim with filler words and full punctuation.",
-    agent_context="What is your account number?",  # agent's last reply; biases U3Pro context (U3Pro only)
+    sample_rate=8000, speech_model="assemblyai-stt-3-7-realtime-agent", encoding="pcm_mulaw",  # telephony
+    prompt="Bank support call about a lost card.",  # describe the audio; instructions are not supported
+    agent_context="What is your account number?",  # agent's last reply, as context for the next turn
     keyterms_prompt=["yes", "no", "uh-huh", "mm-hmm"],  # bias short acknowledgements
     min_turn_silence=200,         # ms; lower = snappier, may split phrases
     max_turn_silence=1000,        # ms; hard cap before forcing end-of-turn
-    end_of_turn_confidence_threshold=0.7,
 )
 ```
 Use `pcm_s16le` (default) + `sample_rate=16000` for microphone capture.
@@ -423,7 +428,7 @@ Use `pcm_s16le` (default) + `sample_rate=16000` for microphone capture.
 `agent_context` (like `prompt`) can also be updated mid-stream after each agent
 turn: `client.set_params(RealTimeSessionParameters(agent_context="..."))`, or the
 keyword form `client.update_configuration(agent_context="...")`. `mode` (including
-`"manual"`) and `max_turn_duration` are updatable the same way.
+`"manual"`, which `assemblyai-stt-3-7-realtime` rejects) and `max_turn_duration` are updatable the same way.
 `RealTimeSessionParameters` rejects unknown fields with a validation error;
 `RealTimeParameters` (connect) drops them with a logged warning.
 
@@ -464,7 +469,7 @@ Use `async with` even when you never call `connect()` — `create_temporary_toke
 **Pass the token to the streaming client** via `RealTimeTranscriberOptions(token=...)` — same surface for `RealTimeTranscriber` and `AsyncRealTimeTranscriber`:
 ```python
 async with AsyncRealTimeTranscriber(RealTimeTranscriberOptions(token=token_from_server)) as client:
-    await client.connect(RealTimeParameters(sample_rate=16000, speech_model="universal-3-5-pro"))
+    await client.connect(RealTimeParameters(sample_rate=16000, speech_model="assemblyai-stt-3-7-realtime-agent"))
     await client.stream(audio)
 ```
 
@@ -668,7 +673,7 @@ client for it. Given alongside `client`, the key wins and the passed client is l
 ## Important gotchas
 
 - **Always check status**: `if transcript.status == aai.TranscriptStatus.error` — accessing `.text` on a failed transcript returns None, not an exception
-- **`speech_models` takes a list** with fallback ordering: `["universal-3-5-pro", "universal-2"]`
+- **`speech_models` takes a list**: `["assemblyai-stt-3-7"]`, or `["assemblyai-stt-3-7", "universal-2"]` to fall back to `universal-2` for languages `assemblyai-stt-3-7` does not support
 - **PII redaction uses `set_redact_pii()`**, not a constructor parameter
 - **Streaming v3 lives in its own module**: `assemblyai.streaming.v3` (there is no other streaming API in this SDK). See the "Streaming (real-time)" section above.
 - **The SDK does not capture microphone audio**: bring your own capture (e.g. `pyaudio`, `sounddevice`) and stream the PCM chunks

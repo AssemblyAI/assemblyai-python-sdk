@@ -66,7 +66,9 @@ The SDK does not capture microphone audio. Bring your own capture — `pyaudio`,
 from assemblyai.streaming.v3 import RealTimeParameters, RealTimeTranscriber
 
 transcriber = RealTimeTranscriber(api_key="YOUR_API_KEY")
-transcriber.connect(RealTimeParameters(sample_rate=16_000))
+transcriber.connect(RealTimeParameters(
+    sample_rate=16_000, speech_model="assemblyai-stt-3-7-realtime-agent",
+))
 
 # `chunks` is any iterable of 16-bit PCM frames from your capture library.
 chunks = [b"\x00\x00" * 160]

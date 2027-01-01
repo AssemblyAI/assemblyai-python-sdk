@@ -40,7 +40,7 @@ class LiveSession:
         ```python
         import sounddevice as sd
 
-        config = aai.SyncTranscriptionConfig(sample_rate=16000, channels=1)
+        config = aai.SyncTranscriptionConfig(model="universal-3-6-pro", sample_rate=16000, channels=1)
 
         with aai.SyncTranscriber() as transcriber:
             with transcriber.open_live(config) as session:

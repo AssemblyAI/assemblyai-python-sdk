@@ -30,7 +30,7 @@ class Diarizer:
         aai.settings.api_key = "your-key"
 
         transcript = aai.SyncTranscriber().transcribe(
-            "call.wav", config=aai.SyncTranscriptionConfig(timestamps=True)
+            "call.wav", config=aai.SyncTranscriptionConfig(model="universal-3-6-pro", timestamps=True)
         )
         result = aai.Diarizer().diarize("call.wav", transcript=transcript)
         for utterance in result.utterances:

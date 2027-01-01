@@ -432,7 +432,7 @@ import assemblyai as aai
 
 aai.settings.api_key = "<YOUR_API_KEY>"
 
-result = aai.SyncTranscriber().transcribe("./call.wav")
+result = aai.SyncTranscriber().transcribe("./call.wav", config=aai.SyncTranscriptionConfig(model="universal-3-6-pro"))
 
 print(result.text)
 for word in result.words:
@@ -458,7 +458,8 @@ import assemblyai as aai
 aai.settings.api_key = "<YOUR_API_KEY>"
 
 config = aai.SyncTranscriptionConfig(
-    prompt="Transcribe verbatim. Preserve disfluencies.",  # max 6000 chars
+    model="universal-3-6-pro",
+    prompt="Phone call about booking a flight.",  # describes the audio; max 6000 chars
     keyterms_prompt=["AssemblyAI", "Universal", "U3-Pro"], # max 100 terms / 8000 chars
     conversation_context=[
         # prior turns from the same conversation, oldest first
@@ -474,7 +475,7 @@ print(result.text)
 Raw S16LE PCM audio needs `sample_rate` and `channels`; WAV reads them from its header.
 
 ```python
-config = aai.SyncTranscriptionConfig(sample_rate=16000, channels=1)
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro", sample_rate=16000, channels=1)
 result = aai.SyncTranscriber().transcribe(raw_pcm_bytes, config=config)
 ```
 
@@ -490,7 +491,7 @@ import assemblyai as aai
 
 aai.settings.api_key = "<YOUR_API_KEY>"
 
-config = aai.SyncTranscriptionConfig(language_codes=["es"])  # or ["en", "es"] for multilingual
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro", language_codes=["es"])  # or ["en", "es"] for multilingual
 result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
 print(result.text)
 ```
@@ -507,7 +508,7 @@ import assemblyai as aai
 
 aai.settings.api_key = "<YOUR_API_KEY>"
 
-config = aai.SyncTranscriptionConfig(timestamps=True)
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro", timestamps=True)
 result = aai.SyncTranscriber().transcribe("./call.wav", config=config)
 
 for word in result.words:
@@ -526,7 +527,8 @@ import assemblyai as aai
 
 aai.settings.api_key = "<YOUR_API_KEY>"
 
-with aai.SyncTranscriber() as transcriber:
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro")
+with aai.SyncTranscriber(config=config) as transcriber:
     transcriber.warm()                      # fire as recording starts
     audio = record_until_done()
     result = transcriber.transcribe(audio)  # reuses the hot connection
@@ -549,7 +551,7 @@ import sounddevice as sd  # pip install sounddevice
 aai.settings.api_key = "<YOUR_API_KEY>"
 
 RATE = 16000
-config = aai.SyncTranscriptionConfig(sample_rate=RATE, channels=1)  # raw PCM needs both
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro", sample_rate=RATE, channels=1)  # raw PCM needs both
 
 with aai.SyncTranscriber() as transcriber:
     with transcriber.open_live(config) as session:
@@ -583,7 +585,7 @@ import subprocess
 import assemblyai as aai
 
 aai.settings.api_key = "<YOUR_API_KEY>"
-config = aai.SyncTranscriptionConfig(sample_rate=16000, channels=1)
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro", sample_rate=16000, channels=1)
 
 # A file object that fills over time, e.g. the stdout of a recorder (sox):
 recorder = subprocess.Popen(
@@ -600,7 +602,7 @@ def from_call(call):
 result = aai.SyncTranscriber().transcribe_live(from_call(call), config=config)
 
 # Audio you already hold whole belongs in transcribe(), which is faster for it:
-result = aai.SyncTranscriber().transcribe("./call.wav")
+result = aai.SyncTranscriber().transcribe("./call.wav", config=aai.SyncTranscriptionConfig(model="universal-3-6-pro"))
 ```
 
 End the iterator to finish. Anything the producer raises propagates unchanged and drops the upload.
@@ -617,7 +619,7 @@ import asyncio
 import assemblyai as aai
 
 aai.settings.api_key = "<YOUR_API_KEY>"
-config = aai.SyncTranscriptionConfig(sample_rate=16000, channels=1)
+config = aai.SyncTranscriptionConfig(model="universal-3-6-pro", sample_rate=16000, channels=1)
 
 
 async def handle(websocket):
@@ -654,7 +656,8 @@ import assemblyai as aai
 aai.settings.api_key = "<YOUR_API_KEY>"
 
 async def main():
-    async with aai.AsyncSyncTranscriber() as transcriber:
+    config = aai.SyncTranscriptionConfig(model="universal-3-6-pro")
+    async with aai.AsyncSyncTranscriber(config=config) as transcriber:
         asyncio.create_task(transcriber.warm())   # optional: fire as recording starts
         audio = await record_until_done()
         result = await transcriber.transcribe(audio)
@@ -678,7 +681,7 @@ import assemblyai as aai
 aai.settings.api_key = "<YOUR_API_KEY>"
 
 try:
-    result = aai.SyncTranscriber().transcribe("./call.wav")
+    result = aai.SyncTranscriber().transcribe("./call.wav", config=aai.SyncTranscriptionConfig(model="universal-3-6-pro"))
     print(result.text)
 except aai.SyncTranscriptError as error:
     print(error.status_code, error.error_code, error.retry_after)
@@ -1188,7 +1191,7 @@ aai.settings.api_key = "<YOUR_API_KEY>"
 
 # Word timestamps are needed to place each word: request them.
 transcript = aai.SyncTranscriber().transcribe(
-    "./call.wav", config=aai.SyncTranscriptionConfig(timestamps=True)
+    "./call.wav", config=aai.SyncTranscriptionConfig(model="universal-3-6-pro", timestamps=True)
 )
 
 result = aai.Diarizer().diarize("./call.wav", transcript=transcript)
@@ -1982,7 +1985,7 @@ Collections the server sends as `null` are read as empty, so `completion.choices
 
 ### **Streaming Examples**
 
-Real-time speech-to-text via WebSocket against the `universal-3-5-pro` model. The SDK ships two clients with identical option/event/handler surfaces — `RealTimeTranscriber` (threaded) and `AsyncRealTimeTranscriber` (asyncio). Pick whichever fits your codebase.
+Real-time speech-to-text via WebSocket. Name the model in `speech_model`: `assemblyai-stt-3-7-realtime-agent` for voice agents and most live audio, or `assemblyai-stt-3-7-realtime` for meetings, live captions and speaker labels. Both names need version 1.10.1 or later of this SDK (`pip install -U assemblyai`). The SDK ships two clients with identical option/event/handler surfaces — `RealTimeTranscriber` (threaded) and `AsyncRealTimeTranscriber` (asyncio). Pick whichever fits your codebase.
 
 > The former `Streaming*` names (`StreamingClient`, `AsyncStreamingClient`, `StreamingClientOptions`, `StreamingParameters`, `StreamingSessionParameters`, `StreamingEvents`, `StreamingError`, `StreamingErrorCodes`) remain available as aliases of the `RealTime*` names — same objects, so existing code keeps working unchanged.
 
@@ -2027,7 +2030,7 @@ client.on(RealTimeEvents.Termination, on_terminated)
 client.on(RealTimeEvents.Error, on_error)
 
 client.connect(RealTimeParameters(
-    sample_rate=16000, speech_model="universal-3-5-pro",
+    sample_rate=16000, speech_model="assemblyai-stt-3-7-realtime-agent",
 ))
 try:
     client.stream(stream_file("audio.wav", sample_rate=16000))
@@ -2042,7 +2045,7 @@ finally:
 
 For note-taker apps that capture two live sources (microphone **and** system/speaker output) but want them handled as **one** streaming session — while still knowing which source each word came from — wrap the client in a `ChannelStreamer`.
 
-You declare named channels and feed each channel's PCM separately. The SDK runs per-channel energy VAD, mixes the channels into a single mono stream over one websocket, and — for handlers registered on the coordinator — delivers an enriched `DualChannelTurnEvent` whose words/turn carry their originating channel (`turn.channel` and per-word `word.channel`). The base `Word` / `TurnEvent` stay unchanged, so single-stream payloads aren't affected. Attribution is fully client-side and model-agnostic, so it composes with `speaker_labels`, multilingual, and `universal-3-5-pro`. It is a **separate dimension from diarization** — `word.channel` (physical source) is independent of `word.speaker` (voice): two people on the same `system` channel get distinct speaker labels, while one person heard on two channels keeps a single speaker label.
+You declare named channels and feed each channel's PCM separately. The SDK runs per-channel energy VAD, mixes the channels into a single mono stream over one websocket, and — for handlers registered on the coordinator — delivers an enriched `DualChannelTurnEvent` whose words/turn carry their originating channel (`turn.channel` and per-word `word.channel`). The base `Word` / `TurnEvent` stay unchanged, so single-stream payloads aren't affected. Attribution is fully client-side and model-agnostic, so it composes with `speaker_labels`, multilingual audio, and either real-time model. It is a **separate dimension from diarization** — `word.channel` (physical source) is independent of `word.speaker` (voice): two people on the same `system` channel get distinct speaker labels, while one person heard on two channels keeps a single speaker label.
 
 Unlike a browser sample, the SDK does not capture audio — you supply 16-bit PCM for each channel (from `sounddevice`, `pyaudio`, a loopback device, files, …).
 
@@ -2065,7 +2068,7 @@ mixer = ChannelStreamer(client, channels=["mic", "system"], sample_rate=16000)
 # other events (Begin/Error/…) are forwarded to the client.
 mixer.on(RealTimeEvents.Turn, on_turn)
 client.connect(RealTimeParameters(
-    sample_rate=16000, speech_model="universal-3-5-pro", speaker_labels=True,
+    sample_rate=16000, speech_model="assemblyai-stt-3-7-realtime", speaker_labels=True,
 ))
 
 # Feed each source separately — e.g. from two capture callbacks. Send
@@ -2124,7 +2127,7 @@ async def main():
     async with AsyncRealTimeTranscriber(RealTimeTranscriberOptions(api_key="<YOUR_API_KEY>")) as client:
         client.on(RealTimeEvents.Turn, on_turn)
         await client.connect(RealTimeParameters(
-            sample_rate=16000, speech_model="universal-3-5-pro",
+            sample_rate=16000, speech_model="assemblyai-stt-3-7-realtime-agent",
         ))
         await client.stream(stream_file_async("audio.wav", 16000))
 
@@ -2157,7 +2160,7 @@ Common codes: `4001` Not Authorized, `4002` Insufficient Funds, `4029` Client se
 <details>
   <summary>Change settings mid-session</summary>
 
-`set_params` updates an active session. Typical use: switch a voice agent to manual turn detection and raise the silence cap mid-session:
+`set_params` updates an active session. Typical use: switch a voice agent to manual turn detection and raise the silence cap mid-session (on `assemblyai-stt-3-7-realtime-agent`; `assemblyai-stt-3-7-realtime` rejects manual mode):
 
 ```python
 from assemblyai.streaming.v3 import RealTimeSessionParameters, StreamingMode
@@ -2210,7 +2213,7 @@ async def streaming_token():
 
 ```python
 client = RealTimeTranscriber(RealTimeTranscriberOptions(token="<TOKEN_FROM_SERVER>"))
-client.connect(RealTimeParameters(sample_rate=16000, speech_model="universal-3-5-pro"))
+client.connect(RealTimeParameters(sample_rate=16000, speech_model="assemblyai-stt-3-7-realtime-agent"))
 ```
 
 </details>
@@ -2414,7 +2417,7 @@ import time
 import assemblyai as aai
 
 try:
-    result = aai.SyncTranscriber().transcribe("./call.wav")
+    result = aai.SyncTranscriber().transcribe("./call.wav", config=aai.SyncTranscriptionConfig(model="universal-3-6-pro"))
     print(result.text)
 except aai.SyncTranscriptError as error:
     if error.status_code == 429:
