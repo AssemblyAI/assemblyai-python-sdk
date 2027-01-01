@@ -208,7 +208,8 @@ class Transcriber(_BaseTranscriber):
             `config`: The default configuration for the `Transcriber`. If `None` is given,
                 the default configuration of a `TranscriptionConfig` will be used.
             `max_workers`: The maximum number of parallel jobs when using the `_async`
-                methods on the `Transcriber`. By default it uses `os.cpu_count() - 1`
+                methods on the `Transcriber`. By default it uses
+                `max(8, os.cpu_count() - 1)`
             `api_key`: The API key to authenticate with. Builds a `Client` for this
                 `Transcriber`. Given alongside `client`, it takes precedence: the
                 `Transcriber` builds its own client from a copy of that client's
@@ -241,11 +242,10 @@ class Transcriber(_BaseTranscriber):
         )
 
         if not max_workers:
-            cpu_count = os.cpu_count()
-            if not cpu_count:
-                max_workers = 1
-            else:
-                max_workers = max(1, cpu_count - 1)
+            # A worker waits for its upload and its polls and needs little of the
+            # processor, so a small machine runs as many jobs at once as
+            # `transcribe_group()` does.
+            max_workers = max(8, (os.cpu_count() or 1) - 1)
 
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=max_workers,

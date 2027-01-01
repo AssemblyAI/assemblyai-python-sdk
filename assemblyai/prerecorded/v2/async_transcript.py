@@ -12,7 +12,12 @@ from typing_extensions import Self
 from ... import async_client as _async_client
 from ... import types
 from . import async_api
-from ._base import TERMINAL_STATUSES, _BaseTranscript, _poll_timeout_message
+from ._base import (
+    TERMINAL_STATUSES,
+    _BaseTranscript,
+    _poll_delay,
+    _poll_timeout_message,
+)
 
 _T = TypeVar("_T")
 
@@ -89,8 +94,8 @@ class AsyncTranscript(_BaseTranscript):
         """
         Polls the transcript until its status is `completed` or `error`.
 
-        Sleeps `settings.polling_interval` seconds between polls. Other tasks
-        run during the sleep.
+        Sleeps `settings.polling_interval` seconds between polls, see there for
+        the default. Other tasks run during the sleep.
 
         Args:
             poll_timeout: How long to poll, in seconds. `None` polls until the
@@ -104,6 +109,7 @@ class AsyncTranscript(_BaseTranscript):
 
         transcript_id = self._require_id("wait for completion")
         start = time.monotonic()
+        first_poll: Optional[float] = None
 
         while True:
             # No try-except - if there is an HTTP error then surface it to user
@@ -125,9 +131,12 @@ class AsyncTranscript(_BaseTranscript):
             if self._transcript.status in TERMINAL_STATUSES:
                 return self
 
-            interval = self._client.settings.polling_interval
+            elapsed = time.monotonic() - start
+            if first_poll is None:
+                first_poll = elapsed
+            interval = _poll_delay(self._client.settings, elapsed, first_poll)
             if poll_timeout is not None:
-                remaining = poll_timeout - (time.monotonic() - start)
+                remaining = poll_timeout - elapsed
                 if remaining <= 0:
                     raise types.TranscriptError(
                         _poll_timeout_message(

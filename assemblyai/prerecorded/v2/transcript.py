@@ -16,6 +16,7 @@ from . import api
 from ._base import (
     TERMINAL_STATUSES,
     _BaseTranscript,
+    _poll_delay,
     _poll_timeout_message,
     config_from_response,
 )
@@ -73,6 +74,7 @@ class _TranscriptImpl:
             )
 
         start = time.monotonic()
+        first_poll: Optional[float] = None
 
         while True:
             # No try-except - if there is an HTTP error then surface it to user
@@ -84,9 +86,12 @@ class _TranscriptImpl:
             if self.transcript.status in TERMINAL_STATUSES:
                 break
 
-            interval = self._client.settings.polling_interval
+            elapsed = time.monotonic() - start
+            if first_poll is None:
+                first_poll = elapsed
+            interval = _poll_delay(self._client.settings, elapsed, first_poll)
             if poll_timeout is not None:
-                remaining = poll_timeout - (time.monotonic() - start)
+                remaining = poll_timeout - elapsed
                 if remaining <= 0:
                     raise types.TranscriptError(
                         _poll_timeout_message(

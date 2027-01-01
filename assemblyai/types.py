@@ -181,7 +181,7 @@ class Settings(BaseSettings):
     "Seconds an idle connection stays in the Text-to-Speech HTTP pool (`TextToSpeech`/`AsyncTextToSpeech`), a pool of its own. None (the default) keeps it 120 seconds, or `keepalive_expiry` when you set that shorter. A voice agent's turns are often more than httpx's default 5 seconds apart; a request within this time of the previous one reuses its connection and skips the TCP and TLS handshakes (a few milliseconds in the API's region, at least two network round trips from farther away). The client never reuses a connection that has been idle longer than this: lower it if a proxy or NAT on your network closes idle connections sooner."
 
     polling_interval: float = Field(default=3.0, gt=0.0)
-    "The default polling interval for long-running requests (e.g. polling the `Transcript`'s status)"
+    "Seconds between two polls of a long-running request (e.g. of the `Transcript`'s status). When it is not set, waiting for a transcript adds one poll after 2 seconds, by when a short file is usually ready."
 
     if pydantic_v2:
         model_config = SettingsConfigDict(env_prefix="assemblyai_")
@@ -189,6 +189,14 @@ class Settings(BaseSettings):
 
         class Config:
             env_prefix = "assemblyai_"
+
+    def _is_set(self, name: str) -> bool:
+        """
+        Reports whether a setting was given a value, in code or by its
+        environment variable, rather than left at its default.
+        """
+
+        return name in (self.model_fields_set if pydantic_v2 else self.__fields_set__)
 
 
 class TranscriptStatus(str, Enum):
