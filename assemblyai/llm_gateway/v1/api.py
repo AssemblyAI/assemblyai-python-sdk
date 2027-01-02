@@ -155,6 +155,10 @@ def stream_completion(
             response.read()
             raise _error_from_response(response)
 
+        # SSE is UTF-8, with an optional leading BOM that must be ignored.
+        # Decode accordingly so a BOM cannot hide the first data event.
+        response.encoding = "utf-8-sig"
+
         for line in _iter_stream_lines(response):
             if not line.startswith("data: "):
                 continue
