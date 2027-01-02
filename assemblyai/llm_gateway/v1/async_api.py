@@ -113,6 +113,10 @@ async def stream_completion(
             await response.aread()
             raise _error_from_response(response)
 
+        # SSE is UTF-8, with an optional leading BOM that must be ignored.
+        # Decode accordingly so a BOM cannot hide the first data event.
+        response.encoding = "utf-8-sig"
+
         async for line in _aiter_stream_lines(response):
             if not line.startswith("data: "):
                 continue
