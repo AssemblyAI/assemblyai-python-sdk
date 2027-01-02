@@ -2497,6 +2497,28 @@ print(transcript.id)
 print(transcript.text)
 ```
 
+On both `Transcript` and `AsyncTranscript`, `language_confidence` measures confidence in the detected language. `confidence` measures confidence in the transcribed text. If you enabled code switching when you submitted the recording, you can also read the scores for individual languages when available.
+
+```python
+if transcript.language_confidence is not None:
+    print(transcript.language_code, transcript.language_confidence)
+
+results = transcript.language_detection_results
+if results and results.code_switching_languages:
+    for language in results.code_switching_languages:
+        print(language.language_code, language.confidence)
+```
+
+To request per-language scores on a new transcript, pass this configuration to `transcribe()` when you submit the audio.
+
+```python
+config = aai.TranscriptionConfig(
+    speech_models=["universal-3-5-pro", "universal-2"],
+    language_detection=True,
+    language_detection_options=aai.LanguageDetectionOptions(code_switching=True),
+)
+```
+
 ### Retrieving Multiple Transcripts as a Group
 
 You can also retrieve multiple existing transcripts and combine them into a single `TranscriptGroup` object. This allows you to perform operations on the transcript group as a single unit.
